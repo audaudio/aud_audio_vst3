@@ -181,7 +181,7 @@ void Plugin::addParameters() {
                             ParameterInfo::kCanAutomate, control.paramId);
     controlIds_.push_back(control.paramId);
     // Untouched: a control sends nothing until it moves, so that what the
-    // preset sets - e.g. the start values of a combi's scripts - holds.
+    // preset sets - e.g. the start values of its scripts - holds.
     controlValues_[i].store(std::nanf(""));
   }
 }

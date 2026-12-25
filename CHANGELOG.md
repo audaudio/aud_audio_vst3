@@ -5,6 +5,7 @@
 ### Changed
 
 - Upgrade the SDK, the dependencies and the DNA
+- Use placeholder names in the docs
 
 ## 1.0.0 - 2026-11-14
 
