@@ -54,20 +54,17 @@ packages:
   aud_audio_plugin:
     dependency: "direct main"
     description:
-      path: "."
-      resolved-ref: "7692560913b200db7df0dc333d582d60bba4f2a4"
-      tag-pattern: "{{version}}"
-      url: "git@github.com:audaudio/aud_audio_plugin.git"
-    source: git
+      path: "../aud_audio_plugin"
+      relative: true
+    source: path
     version: "1.0.0"
   aud_midi_standard:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      name: aud_midi_standard
-      sha256: "1452ebbe0748eaa073552907c9024eca676c238b599596cb226857f9f857b7a7"
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.0.0"
+      path: "../aud_midi_standard"
+      relative: true
+    source: path
+    version: "1.1.0"
   boolean_selector:
     dependency: transitive
     description:
@@ -135,91 +132,90 @@ packages:
   dna_audanika:
     dependency: "direct dev"
     description:
-      name: dna_audanika
-      sha256: "5fbffffeb7e74e0c86d051a5d6ca24034fdc62d1af9f93f4659499723f9b0b6a"
-      url: "https://pub.dev"
-    source: hosted
+      path: "../dna_audanika"
+      relative: true
+    source: path
     version: "0.1.0"
   dna_blog:
     dependency: transitive
     description:
       name: dna_blog
-      sha256: ec676f751442e6f1b0e2423e76554341a04c11000ba743142ff884b939ed321b
+      sha256: "6e6eb554b4fddf183c82f5db6a5e94087241f0fdd15fe91f05a792b7fea05279"
       url: "https://pub.dev"
     source: hosted
-    version: "0.3.0"
+    version: "0.6.1"
   dna_clean_code:
     dependency: transitive
     description:
       name: dna_clean_code
-      sha256: "2dae77bbb66c3e97e798230759b8b96f8c209eb7179093894257dd941db16d5e"
+      sha256: b909174f3f920217f6a909ab777ce5ea037304f8e80aef17ac33949e90cc319c
       url: "https://pub.dev"
     source: hosted
-    version: "0.3.0"
+    version: "0.6.3"
   dna_gg:
     dependency: transitive
     description:
       name: dna_gg
-      sha256: "3ff6f312b1f7c67c16e3bff351f69c808ec3f518dc37de1c1512c696f617a48a"
+      sha256: "40332f4ef890da9d13382c7d7e01713e64e05e4dcddee346dbcdcb3b1403f074"
       url: "https://pub.dev"
     source: hosted
-    version: "1.8.0"
+    version: "2.4.2"
   dna_github:
     dependency: transitive
     description:
       name: dna_github
-      sha256: "5e5dc8f85654c091a3b6d60c49c52fd6a78267da47d39f8a41149692fe722820"
+      sha256: e052b7677b537b96ad6198b1a9eb4369974ee5c3f52a00e828e507db3b40a41b
       url: "https://pub.dev"
     source: hosted
-    version: "0.1.1"
+    version: "0.3.1"
   dna_guides:
     dependency: transitive
     description:
       name: dna_guides
-      sha256: aec729d7b5901715ae1c97ba80c920da4f1904ec958e7d46ba11fe376e1b1a08
+      sha256: bac337c9b074465b4be12650ba6ebe2967f0fc68f603ab9043d3ca79975bcfda
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.0"
+    version: "0.4.1"
   dna_index:
     dependency: transitive
     description:
       name: dna_index
-      sha256: "46ef1b45e9cbd0a8c57e2ab35a24540f0af0572e6aae87b775039121eed17801"
+      sha256: "9143ad7ae117a718cb3aa49a412cde114944eb51447775f68767f6b4bc8389ce"
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.0"
+    version: "0.4.1"
   dna_install:
     dependency: transitive
     description:
       name: dna_install
-      sha256: ff9d22a1c0d8297e30e3e17944c9dea4528a652ad93d64c57c1aa0ad2408888d
+      sha256: "9f985e2047085ca06169fb015f955291cc2fc9ae7907468d1b0b272caaddec85"
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.0"
+    version: "0.5.1"
   dna_readme:
     dependency: transitive
     description:
       name: dna_readme
-      sha256: bd9ee497630164ec5743bf6de9112cc399ae2d17b5a20917d123f0d720ad0b5d
+      sha256: e926b92b8f9c198b6576cef836816e27c4ec5dd00bffb2fbb8a5bb549ddf3a25
       url: "https://pub.dev"
     source: hosted
-    version: "0.3.1"
+    version: "0.5.1"
   dna_translate:
     dependency: transitive
     description:
       name: dna_translate
-      sha256: c6c72c756b93377e6d4232c4e773fe9ed478da5570e9b1680b9bf4e4f1d345de
+      sha256: "153cef7d6ed4866838e2a627676e7eb36c6880b6834961204094006fa1d3e39a"
       url: "https://pub.dev"
     source: hosted
-    version: "0.3.0"
+    version: "0.6.1"
   dna_vscode:
     dependency: transitive
     description:
       name: dna_vscode
-      sha256: "84912400705b25abc8abc377c3f1c603a2ed5968f20ae42b7ddf6a6ff32fac48"
+      sha256: "305ed6b5b06b247f78a92edb3e92415ea1d0dd6786bfb1427b57b72c8661ab98"
       url: "https://pub.dev"
     source: hosted
-    version: "0.4.0"
+    version: "0.6.1"
   ffi:
     dependency: "direct main"
     description:
