@@ -6,6 +6,11 @@
 
 - Upgrade the SDK, the dependencies and the DNA
 - Check that a state of version 1.0.0 still sounds the same
+- Let an editor change the graph of its instance
+
+The state holds a graph that was edited; every other state opens in 1.0.0 as before
+A plugin can have an auxiliary input
+Editors hear the transport and play MIDI at a time or to the host only
 
 ## 1.0.0 - 2026-11-14
 

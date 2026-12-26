@@ -11,6 +11,8 @@
 // Objects and the binary are cached under .dart_tool/vst3-build/host.
 //
 //   node scripts/host.js                       the example plugin, built first
+//   node scripts/host.js --graph                the plugin of test/host/graph,
+//     whose editor changes the graph while blocks render
 //   node scripts/host.js <bundle.vst3> [--wav <dir>] [--presets n]
 //     [--realtime-seconds s] [--editor s [--snapshot <png>] [--click x,y]]
 
@@ -100,8 +102,49 @@ async function buildHost() {
   return binary;
 }
 
+// The plugin of test/host/graph with its editor, which Dart compiles into an app
+// without a window; returns the bundle.
+async function graphPlugin() {
+  const out = path.join(buildDir, 'graph');
+  const app = path.join(out, 'GraphEditor.app');
+  const contents = path.join(app, 'Contents');
+  fs.rmSync(app, { recursive: true, force: true });
+  fs.mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
+  run('dart', [
+    'compile',
+    'exe',
+    path.join(root, 'test', 'host', 'graph_editor.dart'),
+    '-o',
+    path.join(contents, 'MacOS', 'GraphEditor'),
+  ]);
+  fs.writeFileSync(
+    path.join(contents, 'Info.plist'),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>GraphEditor</string>
+<key>CFBundleIdentifier</key><string>com.example.audAudioVst3GraphEditor</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+`,
+  );
+  run('codesign', ['--force', '--sign', '-', app]);
+  const config = path.join(root, 'test', 'host', 'graph', 'plugin.json');
+  return build(parseArgs(['--config', config, '--out', out, '--editor', app]));
+}
+
 async function main() {
   let args = process.argv.slice(2);
+  if (args[0] === '--graph') {
+    const log = path.join(buildDir, 'graph', 'editor.log');
+    const bundle = await graphPlugin();
+    fs.rmSync(log, { force: true });
+    const result = spawnSync(await buildHost(), [bundle, '--graph', log], {
+      stdio: 'inherit',
+      env: { ...process.env, AUD_VST3_LOG: log },
+    });
+    if (result.status !== 0 && fs.existsSync(log)) console.log(fs.readFileSync(log, 'utf8'));
+    process.exit(result.status ?? 1);
+  }
   if (args.length === 0 || args[0].startsWith('--')) {
     const bundle = await build(parseArgs([]));
     args = [bundle, '--fixtures', path.join(root, 'test', 'host', 'fixtures'), ...args];

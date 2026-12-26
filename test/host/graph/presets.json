@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "default": "plain",
+  "presets": [{ "id": "plain", "name": "Plain", "nodes": {} }]
+}

@@ -35,8 +35,13 @@ namespace {
 // refuses.
 constexpr uint32_t kStateMagic = 0x33445541;  // "AUD3"
 constexpr uint32_t kStateVersion = 2;
-// A state larger than this is refused as corrupt.
+// The version for a state with a graph document, or a longer one than the
+// readers of version 2 take. Those refuse it, so everything else keeps
+// version 2 and opens in an older version of the plugin.
+constexpr uint32_t kLongStateVersion = 3;
+// A state larger than this is refused as corrupt, by the version.
 constexpr uint32_t kMaxStateLength = 1u << 20;
+constexpr uint32_t kMaxLongStateLength = 64u << 20;
 
 constexpr double kDefaultSampleRate = 48000;
 constexpr uint32_t kDefaultMaxFrames = 4096;
@@ -53,6 +58,25 @@ struct PresetValues {
   double presetNormalized;
   std::vector<std::pair<uint32_t, double>> values;
 };
+
+// A task with what it needs, on its way to the UI thread.
+struct UiTask {
+  std::shared_ptr<bool> alive;
+  std::function<void()> run;
+};
+
+// Runs `task` on the UI thread unless `alive`, which that thread owns, is
+// false by then.
+void postToUi(std::shared_ptr<bool> alive, std::function<void()> task) {
+  auto* carried = new UiTask{std::move(alive), std::move(task)};
+  const bool posted = runOnUiThread(
+      [](void* context) {
+        std::unique_ptr<UiTask> task(static_cast<UiTask*>(context));
+        if (*task->alive) task->run();
+      },
+      carried);
+  if (!posted) delete carried;
+}
 
 std::atomic<uint32_t> nextInstance{1};
 
@@ -104,13 +128,17 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   }
   clock_ = TransportClock(settings_.freeRunningTransport);
   setVoiceBudget(settings_.voiceBudget);
+  // Off until the DAW switches it on.
+  if (settings_.inputs > 0) {
+    addAudioInput(STR16("Input"), SpeakerArr::kStereo, kAux, 0);
+  }
   addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
   addEventInput(STR16("MIDI In"), kMidiChannels);
   // What the editor plays goes to the DAW, which records it on a MIDI track.
   addEventOutput(STR16("MIDI Out"), kMidiChannels);
   engine_ = std::make_unique<Engine>();
   if (!engine_->open(settings_.document, content, kDefaultSampleRate,
-                     kDefaultMaxFrames, &error)) {
+                     kDefaultMaxFrames, &error, settings_.inputs)) {
     logError("The document of " + settings_.name + " does not load: " + error);
     engine_.reset();
     return kResultFalse;
@@ -124,6 +152,8 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   engine_->setPresets(&settings_.presets, [this, engine](uint32_t index) {
     presetApplied(*engine, index);
   });
+  engine_->setMemoryGuard(nullptr, int64_t{settings_.memoryReserveMB} << 20);
+  observeEdits();
   preset_.store(static_cast<int32_t>(settings_.defaultPreset));
   addParameters();
   addMidiParameters();
@@ -216,6 +246,7 @@ tresult PLUGIN_API Plugin::terminate() {
   }
   openEdits_.clear();
   editorState_.reset();
+  disconnectEditor();
   observers_.clear();
   engine_.reset();
   // No control thread posts any longer.
@@ -260,6 +291,46 @@ void Plugin::presetApplied(Engine& engine, uint32_t index) {
   if (!posted) delete values;
 }
 
+// The engine tells of edits on its control thread; the DAW hears of them on its
+// UI thread, once for all that came until then.
+void Plugin::observeEdits() {
+  EditObserver observer;
+  observer.edited = [this, alive = alive_, pending = editPending_] {
+    if (pending->exchange(true)) return;
+    postToUi(alive, [this, pending] {
+      pending->store(false);
+      graphEdited();
+    });
+  };
+  observer.hostParamSet = [this, alive = alive_](uint32_t id, float plain) {
+    postToUi(alive, [this, id, plain] {
+      const ParamMapping* m = mapping(id);
+      if (m == nullptr) return;
+      beginEdit(id);
+      edit(id, m->toNormalized(plain), nullptr);
+      endEdit(id);
+    });
+  };
+  engine_->setEditObserver(settings_.params, std::move(observer));
+}
+
+void Plugin::graphEdited() {
+  refreshLatency();
+  if (FUnknownPtr<IComponentHandler2> handler(getComponentHandler()); handler) {
+    handler->setDirty(true);
+  }
+}
+
+void Plugin::refreshLatency() {
+  if (engine_ == nullptr) return;
+  const uint32_t latency = static_cast<uint32_t>(engine_->latency());
+  tail_.store(engine_->tail());
+  if (latency_.exchange(latency) == latency) return;
+  if (IComponentHandler* handler = getComponentHandler()) {
+    handler->restartComponent(kLatencyChanged);
+  }
+}
+
 int32_t Plugin::presetOf(double normalized) const {
   const size_t count = settings_.presets.size();
   if (count == 0) return -1;
@@ -275,8 +346,11 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
   uint32 version = 0;
   uint32 length = 0;
   if (!streamer.readInt32u(magic) || magic != kStateMagic ||
-      !streamer.readInt32u(version) || version != kStateVersion ||
-      !streamer.readInt32u(length) || length > kMaxStateLength) {
+      !streamer.readInt32u(version) ||
+      (version != kStateVersion && version != kLongStateVersion) ||
+      !streamer.readInt32u(length) ||
+      length > (version == kStateVersion ? kMaxStateLength
+                                         : kMaxLongStateLength)) {
     return kResultFalse;
   }
   std::string text(length, '\0');
@@ -290,11 +364,19 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
     logError("The state does not read: " + error);
     return kResultFalse;
   }
-  // The preset first, its values after: the state's values are newer. A
-  // preset the bundle no longer has keeps the one that plays.
+  // The graph first: the one an editor made, or that of the bundle again.
+  if (!engine_->restoreGraph(restored.document, &error)) {
+    logError("The graph of the state does not load: " + error);
+    return kResultFalse;
+  }
+  // The preset next, its values after: the state's values are newer. A
+  // preset the bundle no longer has keeps the one that plays. A graph of an
+  // editor holds what its preset set and what the editor made of it; there
+  // the preset is only named.
   const int32_t index = settings_.presetIndex(restored.preset);
   if (index >= 0) {
-    if (!engine_->applyPreset(settings_.presets[static_cast<size_t>(index)],
+    if (restored.document.empty() &&
+        !engine_->applyPreset(settings_.presets[static_cast<size_t>(index)],
                               &error)) {
       logError(error);
     }
@@ -328,6 +410,7 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
   }
   // The next editor of the instance starts from them (its welcome).
   editorSettings_ = restored.editor;
+  refreshLatency();
   return kResultOk;
 }
 
@@ -359,12 +442,19 @@ tresult PLUGIN_API Plugin::getState(IBStream* state) {
     if (std::isfinite(value)) saved.controls.emplace_back(settings_.controls[i].id, value);
   }
   saved.editor = editorSettings_;
+  saved.document = engine_->editedGraph();
   const std::string text = encodeState(saved);
-  if (text.size() > kMaxStateLength) return kResultFalse;
+  if (text.size() > kMaxLongStateLength) {
+    logError("The state is longer than a project may keep: " +
+             std::to_string(text.size()) + " bytes");
+    return kResultFalse;
+  }
+  const bool isLong = !saved.document.empty() || text.size() > kMaxStateLength;
   IBStreamer streamer(state, kLittleEndian);
   const uint32 length = static_cast<uint32>(text.size());
   if (!streamer.writeInt32u(kStateMagic) ||
-      !streamer.writeInt32u(kStateVersion) || !streamer.writeInt32u(length) ||
+      !streamer.writeInt32u(isLong ? kLongStateVersion : kStateVersion) ||
+      !streamer.writeInt32u(length) ||
       streamer.writeRaw(text.data(), length) != static_cast<TSize>(length)) {
     return kResultFalse;
   }
@@ -375,7 +465,11 @@ tresult PLUGIN_API Plugin::setBusArrangements(SpeakerArrangement* inputs,
                                               int32 numIns,
                                               SpeakerArrangement* outputs,
                                               int32 numOuts) {
-  if (numIns == 0 && numOuts == 1 && outputs[0] == SpeakerArr::kStereo) {
+  // The input may be left out, as may every one of a plugin without it.
+  const bool inputsFit =
+      numIns == 0 || (numIns == 1 && settings_.inputs == 1 &&
+                      inputs[0] == SpeakerArr::kStereo);
+  if (inputsFit && numOuts == 1 && outputs[0] == SpeakerArr::kStereo) {
     return SingleComponentEffect::setBusArrangements(inputs, numIns, outputs,
                                                      numOuts);
   }
@@ -396,15 +490,11 @@ tresult PLUGIN_API Plugin::setupProcessing(ProcessSetup& setup) {
   }
   sampleRate_ = setup.sampleRate;
   clock_.reset(setup.sampleRate);
-  const uint32_t latency = static_cast<uint32_t>(engine_->latency());
-  tail_ = engine_->tail();
-  const bool changed = latency != latency_;
-  latency_ = latency;
-  if (changed) {
-    if (IComponentHandler* handler = getComponentHandler()) {
-      handler->restartComponent(kLatencyChanged);
-    }
+  for (size_t c = 0; settings_.inputs > 0 && c < input_.size(); ++c) {
+    input_[c].assign(static_cast<size_t>(setup.maxSamplesPerBlock), 0.0f);
+    inputChannels_[c] = input_[c].data();
   }
+  refreshLatency();
   return SingleComponentEffect::setupProcessing(setup);
 }
 
@@ -440,12 +530,12 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
       addEvent(controlChangeEvent(control.channel, control.cc,
                                   sevenBits(change.value), 0));
     }
-    takeEditorMidi(data);
+    takeEditorMidi(data, *engine, frames);
     takeParams(data, *engine, frames);
     takeEvents(data, frames);
     if (frames > 0 && data.numOutputs >= 1 &&
         data.outputs[0].numChannels > 0) {
-      takeTransport(data, frames);
+      takeTransport(data, *engine, frames);
       // Offline the block waits for its changes and for the instrument of
       // its preset; the realtime path never waits.
       if (data.processMode == kOffline) {
@@ -453,6 +543,7 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
         engine->waitForPreset(kOfflineLoadMs);
       }
       EngineBlock block;
+      block.inputs = takeInput(data, frames);
       block.outputs = data.outputs[0].channelBuffers32;
       block.channels = static_cast<uint32_t>(data.outputs[0].numChannels);
       block.frames = frames;
@@ -469,62 +560,69 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
   return engine != nullptr ? kResultOk : kResultFalse;
 }
 
-// The messages the editor played: to the graph at the block's start, and
-// to the DAW through the event output.
-void Plugin::takeEditorMidi(ProcessData& data) AUD_VST3_NONBLOCKING {
-  EditorMidi m{};
-  while (editorMidi_.pop(m)) {
-    addEvent(midiEvent(m.status, m.data1, m.data2, 0));
-    IEventList* out = data.outputEvents;
-    if (out == nullptr) continue;
-    const int16 channel = static_cast<int16>(m.status & 0x0F);
-    Event e{};
-    e.busIndex = 0;
-    e.sampleOffset = 0;
-    switch (m.status & 0xF0) {
-      case 0x90:
-        if (m.data2 > 0) {
-          e.type = Event::kNoteOnEvent;
-          e.noteOn.channel = channel;
-          e.noteOn.pitch = m.data1;
-          e.noteOn.velocity = m.data2 / 127.0f;
-          e.noteOn.noteId = -1;
-          break;
-        }
-        [[fallthrough]];
-      case 0x80:
-        e.type = Event::kNoteOffEvent;
-        e.noteOff.channel = channel;
-        e.noteOff.pitch = m.data1;
-        e.noteOff.velocity = (m.status & 0xF0) == 0x80 ? m.data2 / 127.0f : 0;
-        e.noteOff.noteId = -1;
+// The messages of the editor that are due: to the graph, unless they are for
+// the DAW only, and to the DAW through the event output.
+void Plugin::takeEditorMidi(ProcessData& data, Engine& engine,
+                            uint32_t frames) AUD_VST3_NONBLOCKING {
+  IEventList* out = data.outputEvents;
+  editorMidi_.take(engine.samplePosition(), frames,
+                   [&](const EditorMidiMessage& m, uint32_t offset) {
+                     if (!m.hostOnly) {
+                       addEvent(midiEvent(m.status, m.data1, m.data2, offset));
+                     }
+                     if (out != nullptr) sendToDaw(*out, m, offset);
+                   });
+}
+
+void Plugin::sendToDaw(IEventList& out, const EditorMidiMessage& m,
+                       uint32_t offset) AUD_VST3_NONBLOCKING {
+  const int16 channel = static_cast<int16>(m.status & 0x0F);
+  Event e{};
+  e.busIndex = 0;
+  e.sampleOffset = static_cast<int32>(offset);
+  switch (m.status & 0xF0) {
+    case 0x90:
+      if (m.data2 > 0) {
+        e.type = Event::kNoteOnEvent;
+        e.noteOn.channel = channel;
+        e.noteOn.pitch = m.data1;
+        e.noteOn.velocity = m.data2 / 127.0f;
+        e.noteOn.noteId = -1;
         break;
-      case 0xA0:
-        e.type = Event::kPolyPressureEvent;
-        e.polyPressure.channel = channel;
-        e.polyPressure.pitch = m.data1;
-        e.polyPressure.pressure = m.data2 / 127.0f;
-        e.polyPressure.noteId = -1;
-        break;
-      case 0xB0:
-      case 0xD0:
-      case 0xE0:
-        e.type = Event::kLegacyMIDICCOutEvent;
-        e.midiCCOut.channel = static_cast<int8>(channel);
-        e.midiCCOut.controlNumber =
-            (m.status & 0xF0) == 0xB0   ? m.data1
-            : (m.status & 0xF0) == 0xD0 ? static_cast<uint8>(kAfterTouch)
-                                        : static_cast<uint8>(kPitchBend);
-        e.midiCCOut.value = static_cast<int8>(
-            (m.status & 0xF0) == 0xB0 ? m.data2 : m.data1);
-        e.midiCCOut.value2 =
-            static_cast<int8>((m.status & 0xF0) == 0xE0 ? m.data2 : 0);
-        break;
-      default:
-        continue;
-    }
-    out->addEvent(e);
+      }
+      [[fallthrough]];
+    case 0x80:
+      e.type = Event::kNoteOffEvent;
+      e.noteOff.channel = channel;
+      e.noteOff.pitch = m.data1;
+      e.noteOff.velocity = (m.status & 0xF0) == 0x80 ? m.data2 / 127.0f : 0;
+      e.noteOff.noteId = -1;
+      break;
+    case 0xA0:
+      e.type = Event::kPolyPressureEvent;
+      e.polyPressure.channel = channel;
+      e.polyPressure.pitch = m.data1;
+      e.polyPressure.pressure = m.data2 / 127.0f;
+      e.polyPressure.noteId = -1;
+      break;
+    case 0xB0:
+    case 0xD0:
+    case 0xE0:
+      e.type = Event::kLegacyMIDICCOutEvent;
+      e.midiCCOut.channel = static_cast<int8>(channel);
+      e.midiCCOut.controlNumber =
+          (m.status & 0xF0) == 0xB0   ? m.data1
+          : (m.status & 0xF0) == 0xD0 ? static_cast<uint8>(kAfterTouch)
+                                      : static_cast<uint8>(kPitchBend);
+      e.midiCCOut.value =
+          static_cast<int8>((m.status & 0xF0) == 0xB0 ? m.data2 : m.data1);
+      e.midiCCOut.value2 =
+          static_cast<int8>((m.status & 0xF0) == 0xE0 ? m.data2 : 0);
+      break;
+    default:
+      return;
   }
+  out.addEvent(e);
 }
 
 void Plugin::addEvent(const AudEvent& event) AUD_VST3_NONBLOCKING {
@@ -629,7 +727,26 @@ void Plugin::takeEvents(ProcessData& data, uint32_t frames) AUD_VST3_NONBLOCKING
   }
 }
 
-void Plugin::takeTransport(ProcessData& data, uint32_t frames) AUD_VST3_NONBLOCKING {
+// The input the DAW hands over, copied; null for an input that is off.
+const float* const* Plugin::takeInput(ProcessData& data,
+                                      uint32_t frames) AUD_VST3_NONBLOCKING {
+  if (settings_.inputs == 0 || data.numInputs < 1 || data.inputs == nullptr) {
+    return nullptr;
+  }
+  const AudioBusBuffers& bus = data.inputs[0];
+  if (bus.numChannels != 2 || bus.channelBuffers32 == nullptr ||
+      bus.channelBuffers32[0] == nullptr || bus.channelBuffers32[1] == nullptr ||
+      frames > input_[0].size()) {
+    return nullptr;
+  }
+  for (size_t c = 0; c < input_.size(); ++c) {
+    std::copy_n(bus.channelBuffers32[c], frames, input_[c].data());
+  }
+  return inputChannels_.data();
+}
+
+void Plugin::takeTransport(ProcessData& data, Engine& engine,
+                           uint32_t frames) AUD_VST3_NONBLOCKING {
   HostTransport host;
   if (const ProcessContext* context = data.processContext) {
     const uint32 state = context->state;
@@ -650,6 +767,7 @@ void Plugin::takeTransport(ProcessData& data, uint32_t frames) AUD_VST3_NONBLOCK
     host.loopEnd = context->cycleEndMusic;
   }
   clock_.advance(host, frames, &segment_);
+  engine.publishTransport(segment_, host.playing);
   snapshot_ = AudTransportSnapshot{};
   snapshot_.struct_size = sizeof(AudTransportSnapshot);
   snapshot_.capabilities = AUD_TRANSPORT_CAP_TEMPO | AUD_TRANSPORT_CAP_SEEK |
@@ -662,7 +780,10 @@ void Plugin::takeTransport(ProcessData& data, uint32_t frames) AUD_VST3_NONBLOCK
 
 uint32 PLUGIN_API Plugin::getLatencySamples() { return latency_; }
 
-uint32 PLUGIN_API Plugin::getTailSamples() { return tail_ > 0 ? tail_ : kNoTail; }
+uint32 PLUGIN_API Plugin::getTailSamples() {
+  const uint32_t tail = tail_.load();
+  return tail > 0 ? tail : kNoTail;
+}
 
 IPlugView* PLUGIN_API Plugin::createView(FIDString name) {
   // Without an editor app the DAW shows its generic view.
@@ -752,64 +873,45 @@ void Plugin::selectPreset(uint32_t index, PluginObserver* origin) {
 }
 
 // .............................................................................
-bool Plugin::editorMidi(const std::vector<uint8_t>& bytes) {
-  bool all = true;
-  size_t i = 0;
-  while (i < bytes.size()) {
-    const uint8_t status = bytes[i];
-    const uint32_t count = midiDataBytes(status);
-    // A data byte without its status, or a system message: skipped.
-    if (count == 0) {
-      ++i;
-      continue;
-    }
-    // A message cut off at the end.
-    if (i + count >= bytes.size()) break;
-    const uint8_t data1 = bytes[i + 1] & 0x7F;
-    const uint8_t data2 = count == 2 ? bytes[i + 2] & 0x7F : 0;
-    if (editorMidi_.push({status, data1, data2})) {
-      followEditorNote(status, data1, data2);
-    } else {
-      all = false;
-    }
-    i += 1 + count;
+void Plugin::connectEditor(int64_t version, EditorSender send) {
+  if (engine_ == nullptr || version < kGraphProtocolVersion) return;
+  if (session_ == nullptr) {
+    sessionAlive_ = std::make_shared<bool>(true);
+    session_ = std::make_unique<GraphSession>(
+        *engine_, [alive = sessionAlive_, send = std::move(send)](aud::Json json) {
+          const aud::Json* type = json.find("type");
+          const bool droppable = type != nullptr && type->string == "transport";
+          postToUi(alive, [send, droppable, json = std::move(json)] {
+            send(json, droppable);
+          });
+        });
   }
-  return all;
+  session_->setHearsTransport(true);
 }
 
-// Keeps editorNotes_ in step with a message the editor played.
-void Plugin::followEditorNote(uint8_t status, uint8_t data1, uint8_t data2) {
-  const size_t channel = status & 0x0F;
-  switch (status & 0xF0) {
-    case 0x90:
-      editorNotes_.set(channel * 128 + data1, data2 > 0);
-      break;
-    case 0x80:
-      editorNotes_.reset(channel * 128 + data1);
-      break;
-    case 0xB0:
-      // All sound off, all notes off.
-      if (data1 == 120 || data1 == 123) {
-        for (size_t key = 0; key < 128; ++key) editorNotes_.reset(channel * 128 + key);
-      }
-      break;
-    default:
-      break;
-  }
+// .............................................................................
+void Plugin::hideEditor() {
+  if (session_ != nullptr) session_->setHearsTransport(false);
 }
 
-size_t Plugin::releaseEditorNotes() {
-  size_t released = 0;
-  for (size_t note = 0; note < editorNotes_.size(); ++note) {
-    if (!editorNotes_.test(note)) continue;
-    const uint8_t status = static_cast<uint8_t>(0x80 | (note / 128));
-    const uint8_t key = static_cast<uint8_t>(note % 128);
-    // A full queue keeps the note: the next release tries again.
-    if (!editorMidi_.push({status, key, 0})) break;
-    editorNotes_.reset(note);
-    released += 1;
-  }
-  return released;
+// .............................................................................
+void Plugin::disconnectEditor() {
+  if (sessionAlive_ != nullptr) *sessionAlive_ = false;
+  session_.reset();
+  editorMidi_.release();
+}
+
+// .............................................................................
+void Plugin::editorGraph(const aud::Json& message) {
+  if (session_ != nullptr) session_->receive(message);
+}
+
+// .............................................................................
+bool Plugin::editorMidi(const std::vector<uint8_t>& bytes,
+                        std::optional<int64_t> at, bool hostOnly) {
+  return engine_ != nullptr &&
+         editorMidi_.play(bytes, at, hostOnly, engine_->samplePosition(),
+                          sampleRate_);
 }
 
 tresult PLUGIN_API Plugin::getMidiControllerAssignment(int32 busIndex,

@@ -18,16 +18,18 @@
 //   offsets (aud_vst3_midi.hpp); the DAW's transport drives the graph's
 //   (aud_plugin_transport.hpp of aud_audio_plugin).
 // - The state is the preset, the parameter values, the control values and
-//   the settings of the editor as JSON - no path, no document.
+//   the settings of the editor as JSON - no path, and a document only once an
+//   editor changed the graph.
 
 #ifndef AUD_VST3_PLUGIN_HPP
 #define AUD_VST3_PLUGIN_HPP
 
 #include <array>
 #include <atomic>
-#include <bitset>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -214,17 +216,37 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   void selectPreset(uint32_t index, PluginObserver* origin);
 
   // ...........................................................................
-  // [UI thread] MIDI 1.0 bytes the editor played: their channel voice
-  // messages play from the next block on and leave through the event
-  // output, so that a MIDI track records them; false when they did not all
-  // fit the queue.
-  bool editorMidi(const std::vector<uint8_t>& bytes);
+  // Sends a message to the editor; a droppable one may be left out when the
+  // editor is behind.
+  using EditorSender = std::function<void(aud::Json message, bool droppable)>;
 
   // ...........................................................................
-  // [UI thread] Ends every note the editor holds, with note offs to the
-  // graph and the DAW: the editor ended or crashed, and its note offs never
-  // come. Returns how many it ended.
-  size_t releaseEditorNotes();
+  // [UI thread] An editor of the protocol version `version` shows a view of the
+  // instance: from now on it hears the transport and may use the graph. `send`
+  // is called on the UI thread until disconnectEditor(). An editor that is
+  // connected already keeps its session.
+  void connectEditor(int64_t version, EditorSender send);
+
+  // ...........................................................................
+  // [UI thread] The view closed while the editor lives on.
+  void hideEditor();
+
+  // ...........................................................................
+  // [UI thread] The editor ended or crashed: what it left waiting is dropped,
+  // and the notes it holds end in the graph and in the DAW.
+  void disconnectEditor();
+
+  // ...........................................................................
+  // [UI thread] A message `graph` of the connected editor.
+  void editorGraph(const aud::Json& message);
+
+  // ...........................................................................
+  // [UI thread] MIDI 1.0 `bytes` the editor played: their channel voice
+  // messages play with the next block, or at the sample position `at` of the
+  // graph, and leave through the event output, so that a MIDI track records
+  // them; with `hostOnly` they only leave. False when some were refused.
+  bool editorMidi(const std::vector<uint8_t>& bytes, std::optional<int64_t> at,
+                  bool hostOnly);
 
   // ###########################################################################
   // FUnknown
@@ -245,15 +267,13 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
     float value;
   };
 
-  // A message the editor played, on its way to the next block.
-  struct EditorMidi {
-    uint8_t status;
-    uint8_t data1;
-    uint8_t data2;
-  };
-
   void notifyPreset(uint32_t index);
-  void followEditorNote(uint8_t status, uint8_t data1, uint8_t data2);
+  // [control thread] What the engine tells of edits of the graph.
+  void observeEdits();
+  // [UI thread] The graph is another one.
+  void graphEdited();
+  // [UI thread] Reads latency and tail; tells the DAW when the first changed.
+  void refreshLatency();
 
   void addParameters();
   void addMidiParameters();
@@ -264,9 +284,15 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
                   uint32_t frames) AUD_VST3_NONBLOCKING;
   void takeEvents(Steinberg::Vst::ProcessData& data,
                   uint32_t frames) AUD_VST3_NONBLOCKING;
-  void takeTransport(Steinberg::Vst::ProcessData& data,
+  void takeTransport(Steinberg::Vst::ProcessData& data, Engine& engine,
                      uint32_t frames) AUD_VST3_NONBLOCKING;
-  void takeEditorMidi(Steinberg::Vst::ProcessData& data) AUD_VST3_NONBLOCKING;
+  void takeEditorMidi(Steinberg::Vst::ProcessData& data, Engine& engine,
+                      uint32_t frames) AUD_VST3_NONBLOCKING;
+  static void sendToDaw(Steinberg::Vst::IEventList& out,
+                        const EditorMidiMessage& message,
+                        uint32_t offset) AUD_VST3_NONBLOCKING;
+  const float* const* takeInput(Steinberg::Vst::ProcessData& data,
+                                uint32_t frames) AUD_VST3_NONBLOCKING;
   void addEvent(const AudEvent& event) AUD_VST3_NONBLOCKING;
   int32_t controlIndex(uint32_t id) const;
 
@@ -290,9 +316,14 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   std::atomic<int32_t> preset_{0};
   std::unique_ptr<std::atomic<float>[]> controlValues_;
   AudSpscQueue<ControlChange> controlChanges_{64};
-  AudSpscQueue<EditorMidi> editorMidi_{1024};
-  // The notes the editor holds, by channel * 128 + key (UI thread).
-  std::bitset<16 * 128> editorNotes_;
+  EditorMidi editorMidi_;
+  // The connected editor, and whether its messages may still arrive; a new
+  // flag per session (UI thread).
+  std::unique_ptr<GraphSession> session_;
+  std::shared_ptr<bool> sessionAlive_;
+  // Whether graphEdited() waits for the UI thread already.
+  std::shared_ptr<std::atomic<bool>> editPending_ =
+      std::make_shared<std::atomic<bool>>(false);
   // The views and their open gestures (UI thread).
   std::vector<PluginObserver*> observers_;
   std::map<const PluginObserver*, std::set<uint32_t>> openEdits_;
@@ -312,8 +343,11 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   AudTransportSegment segment_{};
   AudTransportSnapshot snapshot_{};
   double sampleRate_ = 48000;
-  uint32_t latency_ = 0;
-  uint32_t tail_ = 0;
+  std::atomic<uint32_t> latency_{0};
+  std::atomic<uint32_t> tail_{0};
+  // A copy of the input: a DAW may hand the same buffers for the output.
+  std::array<std::vector<float>, 2> input_;
+  std::array<const float*, 2> inputChannels_{};
 };
 
 // #############################################################################
