@@ -10,6 +10,7 @@
   "domain": [
     "VST3 shell over the headless host (S18) on the shared core of aud_audio_plugin: presets as program list, parameters, IMidiMapping, DAW transport, state, symbol hygiene",
     "Flutter editor out of process: shell protocol over an inherited socket, shared IOSurfaces, forwarded input, MIDI to the DAW (plugin-003, plugin-007)",
+    "Editor that changes the graph of its instance while the DAW plays; the edited graph in the state (header version 3), auxiliary input, transport and timed MIDI for the editor",
     "Editor in a DAW: no pause on occlusion, geometry without onSize, surfaces kept in use replaced, notes of an ended editor released",
     "Windows (ticket 38): a DLL with the static runtime, junction and containing-folder locations, the editor as a child window of another process over a Unix domain socket (plugin-008, plugin-009)",
     "Vendored VST3 SDK 3.8.1 subset for macOS and Windows; Node build, validator, test host with editor checks, REAPER script"

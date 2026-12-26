@@ -142,6 +142,13 @@ Future<void> main() async {
 - `audShellProtocolVersion` ist die Protokollversion, die Hello und
   Welcome tragen, `audAudioVst3Version` die Version des Pakets.
 
+- In beide Richtungen `AudShellGraph`, der Graph der Instanz: Mit
+  `AudRemoteGraph.open(AudShellGraph.link(client.messages, client.send,
+  instance: instance))` ändert der Editor, was die DAW spielt, sobald die
+  Begrüßung Version 4 nennt. `AudShellTransport` nennt ihm Tempo, Beat und
+  Sample-Position, solange seine Ansicht offen ist; `AudShellMidi` nimmt eine
+  solche Position (`at`) und geht mit `hostOnly` nur an die DAW.
+
 ## Grenzen
 
 - macOS auf Apple Silicon und Windows auf x86-64; keine andere Plattform
@@ -238,6 +245,15 @@ Future<void> main() async {
   Flutter-View zum Kind des Plugin-Fensters und spricht über ein
   Unix-Domain-Socket in `%TEMP%` (`src/aud_vst3_editor_win.cpp`). Die Logs
   gehen an die Debug-Ausgabe (`OutputDebugString`).
+
+- Der geänderte Graph: Die Transaktionen eines Editors laufen auf dem
+  Kontroll-Thread, während die DAW spielt. Danach hält der Zustand das Dokument
+  und trägt die Kopf-Version 3, die Plugins vor 1.1.0 ablehnen; jeder andere
+  Zustand öffnet dort wie bisher.
+- Der Eingang: Mit `inputs` 1 in `plugin.json` gibt es einen Stereo-Hilfsbus, aus,
+  bis die DAW ihn einschaltet; die meisten DAWs zeigen ihn als Sidechain.
+- `host.js --graph` prüft beides mit einem Editor, der den Graphen ändert, während
+  Blöcke von 128 Frames in Echtzeit laufen.
 
 ## Status
 

@@ -8,6 +8,7 @@
 - Check that a state of version 1.0.0 still sounds the same
 - Let an editor change the graph of its instance
 - Find content in the folder shared with the app
+- Describe the graph of an editor, its state and the input
 
 ## 1.0.0 - 2026-11-14
 
