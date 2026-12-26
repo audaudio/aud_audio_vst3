@@ -35,13 +35,15 @@
 // the editor while a note is held: the plugin ends the note itself.
 // --reframe resizes the view without onSize, as Cubase's full screen mode
 // does: the editor follows. --occlude covers the plugin's window: the
-// editor still draws.
+// editor still draws. --loopback is a synthesizer behind the plugin: for the
+// whole s seconds the notes the plugin sends come back as tones at its input,
+// `kLoopFrames` later, so that an editor can record them.
 //
 //   aud_vst3_host <bundle.vst3> [--wav <dir>] [--presets n]
 //     [--realtime-seconds s] [--editor s [--snapshot <png>] [--click x,y]
 //     [--clicks n] [--click-pause s] [--cover] [--hold-surfaces
 //     [--hold-seconds s]] [--resize-steps n] [--kill-editor] [--reframe]
-//     [--occlude]]
+//     [--occlude] [--loopback]]
 
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
@@ -213,6 +215,7 @@ class Instance {
     component_->activateBus(kAudio, kOutput, 0, true);
     component_->activateBus(kEvent, kInput, 0, true);
     component_->activateBus(kEvent, kOutput, 0, true);
+    if (loopsBack) component_->activateBus(kAudio, kInput, 0, true);
     if (component_->setActive(true) != kResultOk) return false;
     processor_->setProcessing(true);
     left_.assign(block, 0);
@@ -232,6 +235,11 @@ class Instance {
   // full scale, or nothing.
   double tempo = 120;
   bool feedsInput = false;
+
+  // Whether the notes the plugin sends come back as tones at its input, and how
+  // many have.
+  bool loopsBack = false;
+  int loopedNotes = 0;
 
   // Whether the output is off: its channels have no buffers then.
   bool hasOutput = true;
@@ -270,8 +278,12 @@ class Instance {
     for (int32 i = 0; feedsInput && i < block_; ++i) {
       left_[i] = right_[i] = inputAt(position_ + i);
     }
-    data.numInputs = feedsInput ? 1 : 0;
-    data.inputs = feedsInput ? &input : nullptr;
+    for (int32 i = 0; loopsBack && i < block_; ++i) {
+      left_[i] = right_[i] = toneAt(position_ + i);
+    }
+    const bool hasInput = feedsInput || loopsBack;
+    data.numInputs = hasInput ? 1 : 0;
+    data.inputs = hasInput ? &input : nullptr;
     data.numOutputs = 1;
     data.outputs = &output;
     data.inputParameterChanges = &changes_;
@@ -281,6 +293,7 @@ class Instance {
     const double start = nowSeconds();
     processor_->process(data);
     const double elapsed = nowSeconds() - start;
+    if (loopsBack) loopNotes();
     position_ += block_;
     if (left != nullptr) left->insert(left->end(), left_.begin(), left_.end());
     if (right != nullptr) right->insert(right->end(), right_.begin(), right_.end());
@@ -293,6 +306,18 @@ class Instance {
   static float inputAt(int64 frame) {
     return static_cast<float>(
         0.25 * std::sin(2 * M_PI * 440 * static_cast<double>(frame) / kSampleRate));
+  }
+
+  // The synthesizer of loopsBack: what sounds at a frame.
+  float toneAt(int64 frame) const {
+    double sample = 0;
+    for (const Tone& tone : tones_) {
+      if (frame < tone.from || frame >= tone.to) continue;
+      const double hertz = 440 * std::pow(2, (tone.pitch - 69) / 12.0);
+      sample += 0.25 * std::sin(2 * M_PI * hertz *
+                                static_cast<double>(frame - tone.from) / kSampleRate);
+    }
+    return static_cast<float>(sample);
   }
 
   // The notes the plugin sent to the DAW with the last block, as
@@ -366,6 +391,33 @@ class Instance {
   }
 
  private:
+  // A note that comes back: from one frame to another.
+  struct Tone {
+    int pitch;
+    int64 from;
+    int64 to;
+  };
+  static constexpr int64 kLoopFrames = 1200;
+
+  void loopNotes() {
+    for (int32 i = 0; i < output_.getEventCount(); ++i) {
+      Event e{};
+      if (output_.getEvent(i, e) != kResultOk) continue;
+      const int64 frame = position_ + e.sampleOffset + kLoopFrames;
+      if (e.type == Event::kNoteOnEvent) {
+        tones_.push_back({e.noteOn.pitch, frame, INT64_MAX});
+        loopedNotes += 1;
+      } else if (e.type == Event::kNoteOffEvent) {
+        for (Tone& tone : tones_) {
+          if (tone.pitch == e.noteOff.pitch) tone.to = std::min(tone.to, frame);
+        }
+      }
+    }
+    tones_.erase(std::remove_if(tones_.begin(), tones_.end(),
+                                [&](const Tone& tone) { return tone.to < position_; }),
+                 tones_.end());
+  }
+
   IPtr<IComponent> component_;
   FUnknownPtr<IAudioProcessor> processor_;
   FUnknownPtr<IEditController> controller_;
@@ -374,6 +426,7 @@ class Instance {
   ParameterChanges changes_{64};
   EventList events_{256};
   EventList output_{256};
+  std::vector<Tone> tones_;
   std::vector<float> left_;
   std::vector<float> right_;
   int32 block_ = kBlock;
@@ -1012,6 +1065,13 @@ void checkEditor(Instance& instance, double seconds, const std::string& snapshot
              ",\"width\":" + std::to_string(size.getWidth()) +
              ",\"height\":" + std::to_string(size.getHeight()));
 
+  if (instance.loopsBack && !click) {
+    // An editor that plays by itself, e.g. a run of recordings
+    pump(seconds, [] { return false; });
+    report("loopback", instance.loopedNotes > 0,
+           "\"notes\":" + std::to_string(instance.loopedNotes));
+  }
+
   if (framed && click) {
     // As a DAW's plugin window does once the DAW is active again: the
     // host's window lies over the editor's own window.
@@ -1221,7 +1281,7 @@ int main(int argc, char** argv) {
   int resizeSteps = 0;
   bool killEditor = false;
   bool reframe = false;
-  bool occlude = false;
+  bool occlude = false, loopback = false;
   std::string fixtures;
   std::string newFixtures;
   std::string graphLog;
@@ -1241,6 +1301,7 @@ int main(int argc, char** argv) {
     else if (arg == "--kill-editor") killEditor = true;
     else if (arg == "--reframe") reframe = true;
     else if (arg == "--occlude") occlude = true;
+    else if (arg == "--loopback") loopback = true;
     else if (arg == "--fixtures" && i + 1 < argc) fixtures = argv[++i];
     else if (arg == "--graph" && i + 1 < argc) graphLog = argv[++i];
     else if (arg == "--write-fixtures" && i + 1 < argc) newFixtures = argv[++i];
@@ -1317,6 +1378,7 @@ int main(int argc, char** argv) {
   }
 
   if (editorSeconds > 0) {
+    a.loopsBack = loopback;
     checkEditor(a, editorSeconds, snapshot, click, clickX, clickY, clicks, clickPause,
                 cover, holdSurfaces, holdSeconds, resizeSteps, killEditor, reframe, occlude);
   }
