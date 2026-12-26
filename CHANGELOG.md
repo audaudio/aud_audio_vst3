@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-26
 
 ### Changed
 
@@ -10,10 +10,6 @@
 - Find content in the folder shared with the app
 - Describe the graph of an editor, its state and the input
 - Give the graph of an instance to one editor at a time
-
-Closing another view leaves the editor that is connected alone
-A project whose graph does not load keeps it, a preset chosen before a save is in it
-The plugin asks for the transport and renders with its output off
 
 ## 1.0.0 - 2026-11-14
 
@@ -55,7 +51,6 @@ The plugin asks for the transport and renders with its output off
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.4.0 - 2026-10-26
 
@@ -183,7 +178,6 @@ The plugin asks for the transport and renders with its output off
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
-
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -232,7 +226,6 @@ The plugin asks for the transport and renders with its output off
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
-
 
 ## 0.0.2 - 2026-10-08
 
