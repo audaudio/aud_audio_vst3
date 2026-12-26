@@ -6,7 +6,9 @@
 
 - Add a synthesizer behind the plugin to the test host
 
---loopback plays the notes of the plugin back into its input
+### Changed
+
+- End the loopback before the presets are checked
 
 ## 1.1.0 - 2026-12-26
 

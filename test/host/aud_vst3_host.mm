@@ -1381,6 +1381,7 @@ int main(int argc, char** argv) {
     a.loopsBack = loopback;
     checkEditor(a, editorSeconds, snapshot, click, clickX, clickY, clicks, clickPause,
                 cover, holdSurfaces, holdSeconds, resizeSteps, killEditor, reframe, occlude);
+    a.loopsBack = false;
   }
 
   // Every preset sounds, offline.
