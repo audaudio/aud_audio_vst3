@@ -272,7 +272,8 @@ example plugin and runs the test host on it, or on the bundle it is given
 (`--wav <dir>`, `--presets n`, `--realtime-seconds s`, `--editor s`
 with `--snapshot <png>`, `--click x,y`, `--clicks n`, `--click-pause s`,
 `--cover`, `--hold-surfaces` and `--hold-seconds s`, `--resize-steps n`,
-`--reframe`, `--occlude` and `--kill-editor`). `validate.js` runs
+`--reframe`, `--occlude`, `--kill-editor` and `--loopback`, a synthesizer
+behind the plugin, whose tones come back at its input). `validate.js` runs
 the SDK's validator on the bundles of `build/vst3` or on the given ones.
 `test-native.js` builds and runs the unit tests of the native code in
 `test/native`. `reaper-test.js` tests an installed plugin in REAPER: found,

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1 - 2026-12-26
+
+### Added
+
+- Add a synthesizer behind the plugin to the test host
+
+### Changed
+
+- End the loopback before the presets are checked
+
 ## 1.1.0 - 2026-12-26
 
 ### Changed
