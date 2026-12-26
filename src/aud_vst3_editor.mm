@@ -849,7 +849,7 @@ void EditorHost::open(uint32_t instance) {
   send(instance, place);
   send(instance, message("show"));
   std::weak_ptr<EditorHost> weak = shared_from_this();
-  plugin->connectEditor(version_, [weak, instance](aud::Json json, bool droppable) {
+  plugin->connectEditor(this, version_, [weak, instance](aud::Json json, bool droppable) {
     if (auto self = weak.lock()) self->send(instance, std::move(json), droppable);
   });
 }
@@ -1095,7 +1095,7 @@ void EditorHost::exited(pid_t pid, int status) {
 }
 
 void EditorHost::disconnectInstances() {
-  for (const auto& entry : clients_) entry.second.plugin->disconnectEditor();
+  for (const auto& entry : clients_) entry.second.plugin->disconnectEditor(this);
 }
 
 void EditorHost::handle(const aud::Json& json, uint64_t connection) {
@@ -1134,7 +1134,7 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
   Plugin* plugin = it->second.plugin;
   EditorView* view = it->second.view;
   if (kind == "graph") {
-    plugin->editorGraph(json);
+    plugin->editorGraph(this, json);
     return;
   }
   if (kind == "midi") {
@@ -1151,7 +1151,7 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
     }
     const aud::Json* hostOnly = json.find("hostOnly");
     if (!plugin->editorMidi(
-            midi,
+            this, midi,
             integerIn(json, "at", std::numeric_limits<int64_t>::min(),
                       std::numeric_limits<int64_t>::max()),
             hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean)) {

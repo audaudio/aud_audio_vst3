@@ -233,6 +233,9 @@ class Instance {
   double tempo = 120;
   bool feedsInput = false;
 
+  // Whether the output is off: its channels have no buffers then.
+  bool hasOutput = true;
+
   // The frames rendered so far.
   int64 position() const { return position_; }
 
@@ -247,7 +250,8 @@ class Instance {
     float* channels[2] = {left_.data(), right_.data()};
     AudioBusBuffers output{};
     output.numChannels = 2;
-    output.channelBuffers32 = channels;
+    float* none[2] = {nullptr, nullptr};
+    output.channelBuffers32 = hasOutput ? channels : none;
     ProcessContext context{};
     context.state = ProcessContext::kTempoValid | ProcessContext::kTimeSigValid;
     context.tempo = tempo;
@@ -639,7 +643,8 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
   const bool edited =
       std::any_of(handler.edits.begin(), handler.edits.end(),
                   [&](const auto& edit) { return edit.first == volume; });
-  report("dawHears", handler.dirty > 0 && edited,
+  // Its settings, which change the project too, are one change only.
+  report("dawHears", handler.dirty > 10 && edited,
          "\"dirty\":" + std::to_string(handler.dirty) + ",\"edits\":" +
              std::to_string(handler.edits.size()));
   view->removed();
@@ -685,6 +690,73 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
          "\"bytes\":" + std::to_string(state.size()) + ",\"sameState\":" +
              (sameState ? "true" : "false") + ",\"furthest\":" +
              std::to_string(apart * 1e6) + "e-6");
+
+  // A graph this version cannot load, like one with a missing file: the rest of
+  // the state counts, and the project saved again is the same.
+  std::vector<char> strange = state;
+  const std::string type = "aud.graph.filter";
+  const std::string unknown = "aud.graph.nofilt";
+  for (auto found = std::search(strange.begin(), strange.end(), type.begin(), type.end());
+       found != strange.end();
+       found = std::search(found, strange.end(), type.begin(), type.end())) {
+    std::copy(unknown.begin(), unknown.end(), found);
+  }
+  Instance kept(factory, cid, host);
+  MemoryStream strangeStream(strange.data(), static_cast<TSize>(strange.size()));
+  const bool taken = kept.component()->setState(&strangeStream) == kResultOk;
+  const double master =
+      kept.controller()->getParamNormalized(volume);
+  report("projectKept",
+         taken && strange != state && stateOf(kept) == strange &&
+             master == a.controller()->getParamNormalized(volume),
+         "\"volume\":" + std::to_string(master));
+
+  // A preset the DAW chose while no block ran is in the graph it saves.
+  ParameterInfo preset{};
+  presetParam(a.controller(), &preset);
+  Instance chosen(factory, cid, host);
+  MemoryStream before(const_cast<char*>(state.data()), static_cast<TSize>(state.size()));
+  chosen.component()->setState(&before);
+  chosen.controller()->setParamNormalized(preset.id, 1);
+  const std::vector<char> quiet = stateOf(chosen);
+  Instance reopened(factory, cid, host);
+  MemoryStream after(const_cast<char*>(quiet.data()), static_cast<TSize>(quiet.size()));
+  reopened.component()->setState(&after);
+  const double level = reopened.controller()->getParamNormalized(volume);
+  const std::vector<float> ofQuiet = render(reopened);
+  const double ratio = peakOf(ofQuiet, ofQuiet, 0, ofQuiet.size()) /
+                       peakOf(ofA, ofA, 0, ofA.size());
+  report("chosenPreset",
+         reopened.controller()->getParamNormalized(preset.id) == 1 &&
+             std::fabs(ratio - 0.5) < 1e-3,
+         "\"volume\":" + std::to_string(level) + ",\"ratio\":" + std::to_string(ratio));
+
+  // A state restored before the preset of the save reached the controller.
+  chosen.controller()->setParamNormalized(preset.id, 0);
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  MemoryStream again(const_cast<char*>(state.data()), static_cast<TSize>(state.size()));
+  chosen.component()->setState(&again);
+  chosen.controller()->setParamNormalized(preset.id, 1);
+  stateOf(chosen);
+  MemoryStream last(const_cast<char*>(state.data()), static_cast<TSize>(state.size()));
+  chosen.component()->setState(&last);
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  report("restoredLast",
+         chosen.controller()->getParamNormalized(preset.id) == 0 &&
+             chosen.controller()->getParamNormalized(volume) == master &&
+             stateOf(chosen) == state,
+         "\"volume\":" + std::to_string(chosen.controller()->getParamNormalized(volume)));
+
+  // An output that is off has no buffers; the graph goes on.
+  Instance off(factory, cid, host);
+  off.hasOutput = false;
+  off.start(kOffline, 480);
+  for (int32 i = 0; i < 10; ++i) off.process();
+  FUnknownPtr<IProcessContextRequirements> asks(off.component());
+  report("outputOff",
+         asks && (asks->getProcessContextRequirements() &
+                  IProcessContextRequirements::kNeedTempo) != 0,
+         "");
 
   // The input: off it is silence, on what the DAW sends comes out.
   Instance c(factory, cid, host);

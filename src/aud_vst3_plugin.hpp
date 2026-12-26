@@ -221,32 +221,37 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   using EditorSender = std::function<void(aud::Json message, bool droppable)>;
 
   // ...........................................................................
-  // [UI thread] An editor of the protocol version `version` shows a view of the
-  // instance: from now on it hears the transport and may use the graph. `send`
-  // is called on the UI thread until disconnectEditor(). An editor that is
-  // connected already keeps its session.
-  void connectEditor(int64_t version, EditorSender send);
+  // [UI thread] The editor of `owner`, of the protocol version `version`, shows a
+  // view of the instance: from now on it hears the transport and may use the
+  // graph. `send` is called on the UI thread until disconnectEditor(), or until
+  // the editor of another owner takes its place: an instance has one editor at
+  // a time, the one that connected last. An editor that is connected already
+  // keeps its session.
+  void connectEditor(const void* owner, int64_t version, EditorSender send);
 
   // ...........................................................................
   // [UI thread] The view closed while the editor lives on.
   void hideEditor();
 
   // ...........................................................................
-  // [UI thread] The editor ended or crashed: what it left waiting is dropped,
-  // and the notes it holds end in the graph and in the DAW.
-  void disconnectEditor();
+  // [UI thread] The editor of `owner` ended or crashed: what it left waiting is
+  // dropped, and the notes it holds end in the graph and in the DAW. Nothing
+  // when it is not the one that is connected.
+  void disconnectEditor(const void* owner);
 
   // ...........................................................................
-  // [UI thread] A message `graph` of the connected editor.
-  void editorGraph(const aud::Json& message);
+  // [UI thread] A message `graph` of the editor of `owner`; passed over when it
+  // is not the one that is connected.
+  void editorGraph(const void* owner, const aud::Json& message);
 
   // ...........................................................................
   // [UI thread] MIDI 1.0 `bytes` the editor played: their channel voice
   // messages play with the next block, or at the sample position `at` of the
   // graph, and leave through the event output, so that a MIDI track records
   // them; with `hostOnly` they only leave. False when some were refused.
-  bool editorMidi(const std::vector<uint8_t>& bytes, std::optional<int64_t> at,
-                  bool hostOnly);
+  // Passed over when `owner` is not the one that is connected.
+  bool editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
+                  std::optional<int64_t> at, bool hostOnly);
 
   // ###########################################################################
   // FUnknown
@@ -293,6 +298,8 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
                         uint32_t offset) AUD_VST3_NONBLOCKING;
   const float* const* takeInput(Steinberg::Vst::ProcessData& data,
                                 uint32_t frames) AUD_VST3_NONBLOCKING;
+  float** takeOutputs(Steinberg::Vst::ProcessData& data, uint32_t frames,
+                      uint32_t* channels) AUD_VST3_NONBLOCKING;
   void addEvent(const AudEvent& event) AUD_VST3_NONBLOCKING;
   int32_t controlIndex(uint32_t id) const;
 
@@ -314,12 +321,19 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // The preset that plays, and the controls' last values, NaN for one that
   // never moved (realtime thread writes, getState reads).
   std::atomic<int32_t> preset_{0};
+  // Whether the DAW chose a preset in the controller that no block brought to
+  // preset_ yet (UI thread).
+  bool isPresetChosen_ = false;
+  // The states restored so far: what the control thread posts to the UI thread
+  // before one is older than it.
+  std::atomic<uint32_t> restores_{0};
   std::unique_ptr<std::atomic<float>[]> controlValues_;
   AudSpscQueue<ControlChange> controlChanges_{64};
   EditorMidi editorMidi_;
   // The connected editor, and whether its messages may still arrive; a new
   // flag per session (UI thread).
   std::unique_ptr<GraphSession> session_;
+  const void* editorOwner_ = nullptr;
   std::shared_ptr<bool> sessionAlive_;
   // Whether graphEdited() waits for the UI thread already.
   std::shared_ptr<std::atomic<bool>> editPending_ =
@@ -348,6 +362,9 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // A copy of the input: a DAW may hand the same buffers for the output.
   std::array<std::vector<float>, 2> input_;
   std::array<const float*, 2> inputChannels_{};
+  // Where a block goes whose output is off.
+  std::array<std::vector<float>, 2> unheard_;
+  std::array<float*, 2> unheardChannels_{};
 };
 
 // #############################################################################

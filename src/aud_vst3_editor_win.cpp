@@ -586,7 +586,7 @@ class EditorView : public CPluginView,
         integerIn(json, "instance", 0, std::numeric_limits<uint32_t>::max());
     if (!instance || static_cast<uint32_t>(*instance) != plugin_->instance()) return;
     if (kind == "graph") {
-      plugin_->editorGraph(json);
+      plugin_->editorGraph(this, json);
       return;
     }
     if (kind == "midi") {
@@ -602,7 +602,7 @@ class EditorView : public CPluginView,
       }
       const aud::Json* hostOnly = json.find("hostOnly");
       if (!plugin_->editorMidi(
-              midi,
+              this, midi,
               integerIn(json, "at", std::numeric_limits<int64_t>::min(),
                         std::numeric_limits<int64_t>::max()),
               hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean)) {
@@ -689,7 +689,7 @@ class EditorView : public CPluginView,
     send(geometry);
     send(message("show"));
     // disconnectEditor() ends the calls before the view goes.
-    plugin_->connectEditor(version_, [this](aud::Json json, bool droppable) {
+    plugin_->connectEditor(this, version_, [this](aud::Json json, bool droppable) {
       send(std::move(json), droppable);
     });
   }
@@ -702,7 +702,7 @@ class EditorView : public CPluginView,
     ready_ = false;
     connection_ = 0;
     plugin_->endEdits(this);
-    plugin_->disconnectEditor();
+    plugin_->disconnectEditor(this);
     endProcess();
   }
 
@@ -718,7 +718,7 @@ class EditorView : public CPluginView,
     ready_ = false;
     connection_ = 0;
     plugin_->endEdits(this);
-    plugin_->disconnectEditor();
+    plugin_->disconnectEditor(this);
     closeProcess();
     server_.reset();
     restartNs_ = std::max(restartNs_, nowNs());
@@ -754,7 +754,7 @@ class EditorView : public CPluginView,
     connection_ = 0;
     server_.reset();
     if (process_ != nullptr) WaitForSingleObject(process_, kQuitGraceMs);
-    plugin_->disconnectEditor();
+    plugin_->disconnectEditor(this);
     closeProcess();
     if (window_ != nullptr) {
       KillTimer(window_, 1);

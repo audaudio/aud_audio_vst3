@@ -9,6 +9,11 @@
 - Let an editor change the graph of its instance
 - Find content in the folder shared with the app
 - Describe the graph of an editor, its state and the input
+- Give the graph of an instance to one editor at a time
+
+Closing another view leaves the editor that is connected alone
+A project whose graph does not load keeps it, a preset chosen before a save is in it
+The plugin asks for the transport and renders with its output off
 
 ## 1.0.0 - 2026-11-14
 

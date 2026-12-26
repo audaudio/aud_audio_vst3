@@ -54,6 +54,7 @@ constexpr uint32_t kOfflineLoadMs = 30'000;
 struct PresetValues {
   Plugin* plugin;
   std::shared_ptr<bool> alive;
+  uint32_t restores;  // the states restored before
   uint32_t preset;
   double presetNormalized;
   std::vector<std::pair<uint32_t, double>> values;
@@ -66,8 +67,8 @@ struct UiTask {
 };
 
 // Runs `task` on the UI thread unless `alive`, which that thread owns, is
-// false by then.
-void postToUi(std::shared_ptr<bool> alive, std::function<void()> task) {
+// false by then. False when the thread takes none.
+bool postToUi(std::shared_ptr<bool> alive, std::function<void()> task) {
   auto* carried = new UiTask{std::move(alive), std::move(task)};
   const bool posted = runOnUiThread(
       [](void* context) {
@@ -76,6 +77,7 @@ void postToUi(std::shared_ptr<bool> alive, std::function<void()> task) {
       },
       carried);
   if (!posted) delete carried;
+  return posted;
 }
 
 std::atomic<uint32_t> nextInstance{1};
@@ -99,7 +101,15 @@ uint32_t presetParamId() {
 // Plugin
 
 // .............................................................................
-Plugin::Plugin() : instance_(nextInstance.fetch_add(1)), clock_(true) {}
+Plugin::Plugin() : instance_(nextInstance.fetch_add(1)), clock_(true) {
+  // A host may leave out of the process context what nobody asks for.
+  processContextRequirements.needTempo()
+      .needProjectTimeMusic()
+      .needBarPositionMusic()
+      .needCycleMusic()
+      .needTimeSignature()
+      .needTransportState();
+}
 
 // .............................................................................
 Plugin::~Plugin() = default;
@@ -249,7 +259,7 @@ tresult PLUGIN_API Plugin::terminate() {
   }
   openEdits_.clear();
   editorState_.reset();
-  disconnectEditor();
+  disconnectEditor(editorOwner_);
   observers_.clear();
   engine_.reset();
   // No control thread posts any longer.
@@ -266,7 +276,7 @@ tresult PLUGIN_API Plugin::setActive(TBool state) {
 // [control thread] A preset applied: the parameters the DAW sees take its
 // values on the UI thread, and the DAW hears that they changed.
 void Plugin::presetApplied(Engine& engine, uint32_t index) {
-  auto* values = new PresetValues{this, alive_, index, 0, {}};
+  auto* values = new PresetValues{this, alive_, restores_.load(), index, 0, {}};
   const size_t count = settings_.presets.size();
   values->presetNormalized =
       count > 1 ? static_cast<double>(index) / static_cast<double>(count - 1)
@@ -278,6 +288,9 @@ void Plugin::presetApplied(Engine& engine, uint32_t index) {
     std::unique_ptr<PresetValues> values(static_cast<PresetValues*>(context));
     if (!*values->alive) return;
     Plugin* plugin = values->plugin;
+    // A state that was restored meanwhile is newer.
+    if (plugin->restores_.load() != values->restores) return;
+    plugin->isPresetChosen_ = false;
     plugin->EditControllerEx1::setParamNormalized(presetParamId(),
                                                    values->presetNormalized);
     for (const auto& [id, value] : values->values) {
@@ -300,20 +313,27 @@ void Plugin::observeEdits() {
   EditObserver observer;
   observer.edited = [this, alive = alive_, pending = editPending_] {
     if (pending->exchange(true)) return;
-    postToUi(alive, [this, pending] {
+    const bool posted = postToUi(alive, [this, pending] {
       pending->store(false);
       graphEdited();
     });
+    if (!posted) pending->store(false);
   };
   observer.hostParamSet = [this, alive = alive_](uint32_t id, float plain) {
-    postToUi(alive, [this, id, plain] {
+    postToUi(alive, [this, id, plain, restores = restores_.load()] {
       const ParamMapping* m = mapping(id);
-      if (m == nullptr) return;
-      beginEdit(id);
+      if (m == nullptr || restores != restores_.load()) return;
+      // Within a gesture of an editor the DAW gets the value as a part of it.
+      const bool isOpen =
+          std::any_of(openEdits_.begin(), openEdits_.end(),
+                      [id](const auto& entry) { return entry.second.count(id) > 0; });
+      if (!isOpen) beginEdit(id);
       edit(id, m->toNormalized(plain), nullptr);
-      endEdit(id);
+      if (!isOpen) endEdit(id);
     });
   };
+  // The DAW sends the value of performEdit back to the processor.
+  observer.isEchoed = true;
   engine_->setEditObserver(settings_.params, std::move(observer));
 }
 
@@ -367,22 +387,19 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
     logError("The state does not read: " + error);
     return kResultFalse;
   }
-  // The graph first: the one an editor made, or that of the bundle again.
-  if (!engine_->restoreGraph(restored.document, &error)) {
-    logError("The graph of the state does not load: " + error);
-    return kResultFalse;
-  }
-  // The preset next, its values after: the state's values are newer. A
-  // preset the bundle no longer has keeps the one that plays. A graph of an
-  // editor holds what its preset set and what the editor made of it; there
-  // the preset is only named.
+  // The graph first: the one an editor made, or that of the bundle with the
+  // preset; one the bundle no longer has keeps the one that plays. Without
+  // the graph of the state, e.g. for a missing file, the rest of it still
+  // counts, and the engine keeps the graph for the project.
   const int32_t index = settings_.presetIndex(restored.preset);
+  if (!engine_->restoreGraph(
+          restored.document, &error,
+          index < 0 ? nullptr : &settings_.presets[static_cast<size_t>(index)])) {
+    logError("The graph of the state does not load, the project keeps it: " +
+             error);
+  }
+  isPresetChosen_ = false;
   if (index >= 0) {
-    if (restored.document.empty() &&
-        !engine_->applyPreset(settings_.presets[static_cast<size_t>(index)],
-                              &error)) {
-      logError(error);
-    }
     preset_.store(index);
     const size_t count = settings_.presets.size();
     EditControllerEx1::setParamNormalized(
@@ -391,10 +408,20 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
                   : 0);
     notifyPreset(static_cast<uint32_t>(index));
   }
+  // Its values after the preset: they are newer. A parameter the DAW does not
+  // see any more would sound once and be missing in the next state.
+  auto& params = restored.params;
+  params.erase(std::remove_if(params.begin(), params.end(),
+                              [this](const auto& param) {
+                                return mapping(param.first) == nullptr;
+                              }),
+               params.end());
+  engine_->setParams(params);
+  // What was posted to this thread before is older.
+  restores_.fetch_add(1);
   for (const auto& [id, plain] : restored.params) {
     const ParamMapping* m = mapping(id);
     if (m == nullptr) continue;
-    engine_->setParam(id, plain);
     EditControllerEx1::setParamNormalized(id, m->toNormalized(plain));
     for (PluginObserver* observer : observers_) {
       observer->paramChanged(id, m->toNormalized(plain));
@@ -432,8 +459,16 @@ tresult PLUGIN_API Plugin::getState(IBStream* state) {
   if (state == nullptr || engine_ == nullptr) return kInvalidArgument;
   ShellState saved;
   // The preset as the DAW set it last: a change it made right before it
-  // saves reaches preset_ only with the next block (ticket 38).
-  const int32_t index = presetOf(getParamNormalized(presetParamId()));
+  // saves reaches preset_ only with the next block (ticket 38). It applies
+  // now, so that the values and the graph are those of the preset.
+  if (isPresetChosen_) {
+    isPresetChosen_ = false;
+    const int32_t chosen = presetOf(getParamNormalized(presetParamId()));
+    if (chosen >= 0 && preset_.exchange(chosen) != chosen) {
+      engine_->requestPreset(static_cast<uint32_t>(chosen));
+    }
+  }
+  const int32_t index = preset_.load();
   if (index >= 0 && static_cast<size_t>(index) < settings_.presets.size()) {
     saved.preset = settings_.presets[static_cast<size_t>(index)].id;
   }
@@ -497,6 +532,10 @@ tresult PLUGIN_API Plugin::setupProcessing(ProcessSetup& setup) {
     input_[c].assign(static_cast<size_t>(setup.maxSamplesPerBlock), 0.0f);
     inputChannels_[c] = input_[c].data();
   }
+  for (size_t c = 0; c < unheard_.size(); ++c) {
+    unheard_[c].assign(static_cast<size_t>(setup.maxSamplesPerBlock), 0.0f);
+    unheardChannels_[c] = unheard_[c].data();
+  }
   refreshLatency();
   return SingleComponentEffect::setupProcessing(setup);
 }
@@ -533,11 +572,14 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
       addEvent(controlChangeEvent(control.channel, control.cc,
                                   sevenBits(change.value), 0));
     }
-    takeEditorMidi(data, *engine, frames);
+    // What an editor plays waits for a block that has room for it in the
+    // event output.
+    if (frames > 0) takeEditorMidi(data, *engine, frames);
     takeParams(data, *engine, frames);
     takeEvents(data, frames);
-    if (frames > 0 && data.numOutputs >= 1 &&
-        data.outputs[0].numChannels > 0) {
+    uint32_t channels = 0;
+    float** outputs = takeOutputs(data, frames, &channels);
+    if (frames > 0 && outputs != nullptr) {
       takeTransport(data, *engine, frames);
       // Offline the block waits for its changes and for the instrument of
       // its preset; the realtime path never waits.
@@ -547,8 +589,8 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
       }
       EngineBlock block;
       block.inputs = takeInput(data, frames);
-      block.outputs = data.outputs[0].channelBuffers32;
-      block.channels = static_cast<uint32_t>(data.outputs[0].numChannels);
+      block.outputs = outputs;
+      block.channels = channels;
       block.frames = frames;
       block.offline = data.processMode == kOffline;
       block.events = events_.data();
@@ -556,7 +598,7 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
       block.transport = &snapshot_;
       engine->render(block);
       numEvents_ = 0;
-      data.outputs[0].silenceFlags = 0;
+      if (outputs != unheardChannels_.data()) data.outputs[0].silenceFlags = 0;
     }
   }
   processing_.fetch_sub(1, std::memory_order_release);
@@ -730,6 +772,34 @@ void Plugin::takeEvents(ProcessData& data, uint32_t frames) AUD_VST3_NONBLOCKING
   }
 }
 
+// Where the block renders to. An output that is off may have no buffers: the
+// graph plays on where nobody hears it.
+float** Plugin::takeOutputs(ProcessData& data, uint32_t frames,
+                            uint32_t* channels) AUD_VST3_NONBLOCKING {
+  if (data.numOutputs >= 1 && data.outputs != nullptr &&
+      data.outputs[0].numChannels > 0) {
+    const AudioBusBuffers& bus = data.outputs[0];
+    float** buffers = bus.channelBuffers32;
+    if (buffers != nullptr &&
+        std::none_of(buffers, buffers + bus.numChannels,
+                     [](const float* channel) { return channel == nullptr; })) {
+      *channels = static_cast<uint32_t>(bus.numChannels);
+      return buffers;
+    }
+  }
+  if (frames > unheard_[0].size()) return nullptr;
+  if (data.numOutputs >= 1 && data.outputs != nullptr &&
+      data.outputs[0].channelBuffers32 != nullptr) {
+    const AudioBusBuffers& bus = data.outputs[0];
+    for (int32 c = 0; c < bus.numChannels; ++c) {
+      float* channel = bus.channelBuffers32[c];
+      if (channel != nullptr) std::fill_n(channel, frames, 0.0f);
+    }
+  }
+  *channels = static_cast<uint32_t>(unheard_.size());
+  return unheardChannels_.data();
+}
+
 // The input the DAW hands over, copied; null for an input that is off.
 const float* const* Plugin::takeInput(ProcessData& data,
                                       uint32_t frames) AUD_VST3_NONBLOCKING {
@@ -801,6 +871,7 @@ tresult PLUGIN_API Plugin::setParamNormalized(ParamID tag, ParamValue value) {
   const tresult result = EditControllerEx1::setParamNormalized(tag, value);
   if (tag == presetParamId()) {
     const int32_t index = presetOf(value);
+    isPresetChosen_ = index != preset_.load();
     if (index >= 0) notifyPreset(static_cast<uint32_t>(index));
     return result;
   }
@@ -863,6 +934,7 @@ void Plugin::selectPreset(uint32_t index, PluginObserver* origin) {
   if (engine_ == nullptr || index >= count) return;
   const double normalized =
       count > 1 ? static_cast<double>(index) / static_cast<double>(count - 1) : 0;
+  isPresetChosen_ = false;
   preset_.store(static_cast<int32_t>(index));
   engine_->requestPreset(index);
   // The DAW records the choice like a program change of its own.
@@ -876,8 +948,12 @@ void Plugin::selectPreset(uint32_t index, PluginObserver* origin) {
 }
 
 // .............................................................................
-void Plugin::connectEditor(int64_t version, EditorSender send) {
-  if (engine_ == nullptr || version < kGraphProtocolVersion) return;
+void Plugin::connectEditor(const void* owner, int64_t version,
+                           EditorSender send) {
+  if (engine_ == nullptr) return;
+  if (owner != editorOwner_) disconnectEditor(editorOwner_);
+  editorOwner_ = owner;
+  if (version < kGraphProtocolVersion) return;
   if (session_ == nullptr) {
     sessionAlive_ = std::make_shared<bool>(true);
     session_ = std::make_unique<GraphSession>(
@@ -898,20 +974,24 @@ void Plugin::hideEditor() {
 }
 
 // .............................................................................
-void Plugin::disconnectEditor() {
+void Plugin::disconnectEditor(const void* owner) {
+  if (owner != editorOwner_) return;
+  editorOwner_ = nullptr;
   if (sessionAlive_ != nullptr) *sessionAlive_ = false;
   session_.reset();
   editorMidi_.release();
 }
 
 // .............................................................................
-void Plugin::editorGraph(const aud::Json& message) {
-  if (session_ != nullptr) session_->receive(message);
+void Plugin::editorGraph(const void* owner, const aud::Json& message) {
+  if (session_ != nullptr && owner == editorOwner_) session_->receive(message);
 }
 
 // .............................................................................
-bool Plugin::editorMidi(const std::vector<uint8_t>& bytes,
+bool Plugin::editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
                         std::optional<int64_t> at, bool hostOnly) {
+  // Nobody would end the notes of another one.
+  if (owner != editorOwner_) return true;
   return engine_ != nullptr &&
          editorMidi_.play(bytes, at, hostOnly, engine_->samplePosition(),
                           sampleRate_);
