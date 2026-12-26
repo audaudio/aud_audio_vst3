@@ -326,6 +326,104 @@ bool finite(const std::vector<float>& samples) {
                      [](float s) { return std::isfinite(s); });
 }
 
+// The parameter titled `title`.
+ParamID paramTitled(IEditController* controller, const std::string& title) {
+  for (int32 i = 0; i < controller->getParameterCount(); ++i) {
+    ParameterInfo info{};
+    if (controller->getParameterInfo(i, info) == kResultOk &&
+        text(info.title) == title) {
+      return info.id;
+    }
+  }
+  return kNoParamId;
+}
+
+bool writeBytes(const std::string& path, const void* data, size_t size) {
+  FILE* file = std::fopen(path.c_str(), "wb");
+  if (file == nullptr) return false;
+  const bool ok = std::fwrite(data, 1, size, file) == size;
+  std::fclose(file);
+  return ok;
+}
+
+std::vector<char> readBytes(const std::string& path) {
+  std::vector<char> bytes;
+  if (FILE* file = std::fopen(path.c_str(), "rb")) {
+    char chunk[4096];
+    size_t got = 0;
+    while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) {
+      bytes.insert(bytes.end(), chunk, chunk + got);
+    }
+    std::fclose(file);
+  }
+  return bytes;
+}
+
+// A new instance with the state in `bytes`; a tenth of a second of a note as
+// it renders offline, empty when it refuses the state.
+std::vector<float> renderState(VST3::Hosting::PluginFactory& factory,
+                               const VST3::UID& cid, FUnknown* host,
+                               const std::vector<char>& bytes) {
+  Instance instance(factory, cid, host);
+  MemoryStream state(const_cast<char*>(bytes.data()),
+                     static_cast<TSize>(bytes.size()));
+  if (!instance.valid() ||
+      instance.component()->setState(&state) != kResultOk ||
+      !instance.start(kOffline, 480)) {
+    return {};
+  }
+  // The changes of the state are over before the note starts.
+  for (int32 b = 0; b < 10; ++b) instance.process();
+  std::vector<float> left;
+  std::vector<float> right;
+  instance.note(true, 0, 60, 0);
+  for (int32 b = 0; b < 10; ++b) instance.process(&left, &right);
+  return left;
+}
+
+// Writes the state of an instance with changed values and what it renders:
+// how test/host/fixtures was made with version 1.0.0 of the shell.
+bool writeFixture(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
+                  FUnknown* host, const std::string& directory) {
+  Instance instance(factory, cid, host);
+  ParameterInfo preset{};
+  if (!instance.valid() || !presetParam(instance.controller(), &preset) ||
+      !instance.start(kOffline, 480)) {
+    return false;
+  }
+  instance.setParam(preset.id, 1.0);
+  for (int32 b = 0; b < 4; ++b) instance.process();
+  instance.setParam(paramTitled(instance.controller(), "Cutoff"), 0.625);
+  instance.setParam(paramTitled(instance.controller(), "Volume"), 0.75);
+  instance.setParam(paramTitled(instance.controller(), "Brightness"), 0.25);
+  for (int32 b = 0; b < 4; ++b) instance.process();
+  MemoryStream state;
+  if (instance.component()->getState(&state) != kResultOk) return false;
+  const std::vector<char> bytes(state.getData(),
+                                state.getData() + state.getSize());
+  const std::vector<float> sound = renderState(factory, cid, host, bytes);
+  return !sound.empty() &&
+         writeBytes(directory + "/state.vststate", bytes.data(), bytes.size()) &&
+         writeBytes(directory + "/state.f32", sound.data(),
+                    sound.size() * sizeof(float));
+}
+
+// A state of version 1.0.0 still sounds as it did.
+void checkOldState(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
+                   FUnknown* host, const std::string& directory) {
+  const std::vector<float> now = renderState(
+      factory, cid, host, readBytes(directory + "/state.vststate"));
+  const std::vector<char> bytes = readBytes(directory + "/state.f32");
+  std::vector<float> then(bytes.size() / sizeof(float));
+  if (!then.empty()) std::memcpy(then.data(), bytes.data(), bytes.size());
+  double furthest = then.empty() || then.size() != now.size() ? 1 : 0;
+  for (size_t i = 0; i < then.size() && i < now.size(); ++i) {
+    furthest = std::max(furthest, std::fabs(double(then[i]) - now[i]));
+  }
+  report("oldState", furthest < 1e-5 && peakOf(now, now, 0, now.size()) > 0.01,
+         "\"furthest\":" + std::to_string(furthest));
+}
+
 // The frame the plugin's view shows: the IOSurface its layer holds, nil
 // before the first frame.
 IOSurfaceRef shownSurface(NSWindow* window) {
@@ -761,6 +859,8 @@ int main(int argc, char** argv) {
   bool killEditor = false;
   bool reframe = false;
   bool occlude = false;
+  std::string fixtures;
+  std::string newFixtures;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--wav" && i + 1 < argc) wavDir = argv[++i];
@@ -777,6 +877,8 @@ int main(int argc, char** argv) {
     else if (arg == "--kill-editor") killEditor = true;
     else if (arg == "--reframe") reframe = true;
     else if (arg == "--occlude") occlude = true;
+    else if (arg == "--fixtures" && i + 1 < argc) fixtures = argv[++i];
+    else if (arg == "--write-fixtures" && i + 1 < argc) newFixtures = argv[++i];
     else if (arg == "--click" && i + 1 < argc) {
       click = std::sscanf(argv[++i], "%lf,%lf", &clickX, &clickY) == 2;
     }
@@ -812,6 +914,11 @@ int main(int argc, char** argv) {
          "\"class\":\"" + className + "\",\"ms\":" +
              std::to_string((nowSeconds() - loadStart) * 1000));
   if (!a.valid()) return 1;
+  if (!newFixtures.empty()) {
+    report("writeFixtures", writeFixture(factory, cid, host, newFixtures), "");
+    return failures == 0 ? 0 : 1;
+  }
+  if (!fixtures.empty()) checkOldState(factory, cid, host, fixtures);
 
   // The program list and the parameter "Preset".
   ParameterInfo preset{};

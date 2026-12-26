@@ -104,7 +104,7 @@ async function main() {
   let args = process.argv.slice(2);
   if (args.length === 0 || args[0].startsWith('--')) {
     const bundle = await build(parseArgs([]));
-    args = [bundle, ...args];
+    args = [bundle, '--fixtures', path.join(root, 'test', 'host', 'fixtures'), ...args];
   }
   if (!fs.existsSync(path.join(sdkDir, 'public.sdk', 'source', 'common', 'memorystream.cpp'))) {
     throw new Error('The vendored SDK lacks memorystream.cpp');
