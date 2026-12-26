@@ -118,9 +118,11 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
     logError("The plugin's settings do not read: " + error);
     return kResultFalse;
   }
+  const std::string shared =
+      sharedFolder(settings_.appGroup, settings_.vendor, settings_.name);
   std::string content;
   if (!settings_.content.empty()) {
-    content = contentDirectory(settings_.content, resolvedBundlePath());
+    content = contentDirectory(settings_.content, resolvedBundlePath(), shared);
     if (content.empty()) {
       logError("The content of " + settings_.name + " is missing");
       return kResultFalse;
@@ -137,6 +139,7 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   // What the editor plays goes to the DAW, which records it on a MIDI track.
   addEventOutput(STR16("MIDI Out"), kMidiChannels);
   engine_ = std::make_unique<Engine>();
+  engine_->setSharedFolder(shared);
   if (!engine_->open(settings_.document, content, kDefaultSampleRate,
                      kDefaultMaxFrames, &error, settings_.inputs)) {
     logError("The document of " + settings_.name + " does not load: " + error);
