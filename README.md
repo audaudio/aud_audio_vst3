@@ -128,6 +128,12 @@ Future<void> main() async {
   settings of the instance as a text of its own format, which the plugin
   keeps with the DAW's project and hands back in every welcome; protocol
   version 3, ticket 38).
+- In both directions `AudShellGraph`, the graph of the instance: with
+  `AudRemoteGraph.open(AudShellGraph.link(client.messages, client.send,
+  instance: instance))` the editor changes what the DAW plays, once the welcome
+  names version 4. `AudShellTransport` tells it tempo, beat and sample position
+  while its view is open; `AudShellMidi` takes such a position (`at`) and may go
+  to the DAW only (`hostOnly`).
 - Every message names the plugin `instance` it belongs to;
   `AudShellMessage.fromJson` reads what `toJson` writes.
 - `AudShellCodec.encode(message)` frames a message: a 4-byte little-endian
@@ -179,6 +185,13 @@ Future<void> main() async {
     modulation keeps moving.
   - State: the preset, the parameter values and the moved controls as JSON,
     never a path. Offline rendering waits for the instrument of a preset.
+    Once an editor changed the graph the state holds its document and has the
+    header version 3, which plugins before 1.1.0 refuse; every other state
+    opens in them as before.
+  - Graph: an editor's transactions run on the control thread while the DAW
+    plays; the DAW hears that its project and maybe the latency changed.
+  - Input: with `inputs` 1 in `plugin.json` an auxiliary stereo bus, off until
+    the DAW switches it on; most DAWs show it as a side-chain.
   - Assets: the content of the app the plugin ships in, found through the
     link a DAW loads it by, or through the app's bundle id.
   - Symbol hygiene (plugin-004): the bundle exports only the three VST3
@@ -199,6 +212,10 @@ Future<void> main() async {
   processes keep the shared surfaces in use, during a live resize, after a
   resize without `onSize`, under a covering window, and with a held note
   when the editor is killed.
+- `host.js --graph` runs the plugin of `test/host/graph`, whose editor changes
+  the graph while blocks of 128 frames render in realtime: no late block, notes
+  at their frames, the same sound from the saved state, the input. `host.js`
+  also plays a state of version 1.0.0 (`test/host/fixtures`).
 - The editor (decision plugin-003, variant S; `src/aud_vst3_editor.mm`):
   the Flutter app the configuration names under `editor`, copied into the
   bundle's `Contents/Helpers` by `build-plugin.js --editor <app>`. One

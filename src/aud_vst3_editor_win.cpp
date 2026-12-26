@@ -66,7 +66,7 @@ using namespace Steinberg;
 namespace {
 
 // The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 3;
+constexpr int kProtocolVersion = 4;
 
 // How long a started editor may take to say hello before it is ended and
 // started again.
@@ -436,10 +436,10 @@ class EditorView : public CPluginView,
     if (ready_) send(place());
   }
 
-  void send(aud::Json json) {
+  void send(aud::Json json, bool droppable = false) {
     if (server_ == nullptr) return;
     json.set("instance", number(plugin_->instance()));
-    server_->send(json);
+    server_->send(json, droppable);
   }
 
   // Starts the socket and the editor process for the view.
@@ -575,6 +575,8 @@ class EditorView : public CPluginView,
       connection_ = connection;
       ready_ = true;
       failedStarts_ = 0;
+      version_ = integerIn(json, "version", 0, std::numeric_limits<int32_t>::max())
+                     .value_or(0);
       logInfo("The editor said hello");
       open();
       return;
@@ -583,6 +585,10 @@ class EditorView : public CPluginView,
     const std::optional<int64_t> instance =
         integerIn(json, "instance", 0, std::numeric_limits<uint32_t>::max());
     if (!instance || static_cast<uint32_t>(*instance) != plugin_->instance()) return;
+    if (kind == "graph") {
+      plugin_->editorGraph(this, json);
+      return;
+    }
     if (kind == "midi") {
       const aud::Json* bytes = json.find("bytes");
       if (bytes == nullptr || !bytes->isArray() || bytes->array.size() > kMaxMidiBytes) {
@@ -594,7 +600,14 @@ class EditorView : public CPluginView,
         if (!byte.isInteger() || byte.integer() < 0 || byte.integer() > 255) return;
         midi.push_back(static_cast<uint8_t>(byte.integer()));
       }
-      if (!plugin_->editorMidi(midi)) logError("The editor's MIDI overflowed");
+      const aud::Json* hostOnly = json.find("hostOnly");
+      if (!plugin_->editorMidi(
+              this, midi,
+              integerIn(json, "at", std::numeric_limits<int64_t>::min(),
+                        std::numeric_limits<int64_t>::max()),
+              hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean)) {
+        logError("The editor's MIDI overflowed");
+      }
       // A test that sets AUD_VST3_LOG gets every message the editor played.
       if (!logFile().empty()) {
         std::string text = "Instance " + std::to_string(plugin_->instance()) + " MIDI";
@@ -675,6 +688,10 @@ class EditorView : public CPluginView,
     send(welcome);
     send(geometry);
     send(message("show"));
+    // disconnectEditor() ends the calls before the view goes.
+    plugin_->connectEditor(this, version_, [this](aud::Json json, bool droppable) {
+      send(std::move(json), droppable);
+    });
   }
 
   // [UI thread] The editor's connection ended: it quit or crashed, or was
@@ -685,7 +702,7 @@ class EditorView : public CPluginView,
     ready_ = false;
     connection_ = 0;
     plugin_->endEdits(this);
-    releaseNotes();
+    plugin_->disconnectEditor(this);
     endProcess();
   }
 
@@ -701,18 +718,10 @@ class EditorView : public CPluginView,
     ready_ = false;
     connection_ = 0;
     plugin_->endEdits(this);
-    releaseNotes();
+    plugin_->disconnectEditor(this);
     closeProcess();
     server_.reset();
     restartNs_ = std::max(restartNs_, nowNs());
-  }
-
-  void releaseNotes() {
-    const size_t released = plugin_->releaseEditorNotes();
-    if (released > 0) {
-      logInfo("Instance " + std::to_string(plugin_->instance()) + ": " +
-              std::to_string(released) + " notes of the editor end without it");
-    }
   }
 
   // Ends the process now, with its job.
@@ -745,7 +754,7 @@ class EditorView : public CPluginView,
     connection_ = 0;
     server_.reset();
     if (process_ != nullptr) WaitForSingleObject(process_, kQuitGraceMs);
-    releaseNotes();
+    plugin_->disconnectEditor(this);
     closeProcess();
     if (window_ != nullptr) {
       KillTimer(window_, 1);
@@ -764,6 +773,8 @@ class EditorView : public CPluginView,
   std::string token_;
   uint64_t connection_ = 0;
   bool ready_ = false;
+  // The version of the protocol the editor said hello with.
+  int64_t version_ = 0;
   bool sentVisible_ = false;
   HANDLE process_ = nullptr;
   HANDLE job_ = nullptr;

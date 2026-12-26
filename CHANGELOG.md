@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-26
 
 ### Changed
 
 - Upgrade the SDK, the dependencies and the DNA
+- Check that a state of version 1.0.0 still sounds the same
+- Let an editor change the graph of its instance
+- Find content in the folder shared with the app
+- Describe the graph of an editor, its state and the input
+- Give the graph of an instance to one editor at a time
 
 ## 1.0.0 - 2026-11-14
 
@@ -46,7 +51,6 @@
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.4.0 - 2026-10-26
 
@@ -174,7 +178,6 @@
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
-
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -223,7 +226,6 @@
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
-
 
 ## 0.0.2 - 2026-10-08
 

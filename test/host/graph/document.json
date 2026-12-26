@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "aud_audio_vst3 graph test",
+  "inputChannels": [2],
+  "outputChannels": [2],
+  "nodes": [
+    {
+      "id": "out",
+      "type": "aud.graph.mixer",
+      "inputChannels": [2, 2, 2, 2, 2, 2, 2, 2],
+      "outputChannels": [2]
+    }
+  ],
+  "connections": [
+    { "from": "graph", "to": "out" },
+    { "from": "out", "to": "graph" }
+  ]
+}

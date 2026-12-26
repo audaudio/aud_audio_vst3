@@ -71,7 +71,7 @@ using namespace Steinberg;
 namespace {
 
 // The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 3;
+constexpr int kProtocolVersion = 4;
 
 // The prefix of the frames' Mach name for an editor without app group.
 constexpr const char* kDefaultMachPrefix = "io.audaudio";
@@ -287,9 +287,9 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
   void handle(const aud::Json& json, uint64_t connection);
   void connectionLost(uint64_t connection);
   void exited(pid_t pid, int status);
-  // Ends the notes the editor holds in every instance: its note offs never
-  // come.
-  void releaseNotes();
+  // The editor is gone for every instance: the notes it holds end, as its note
+  // offs never come.
+  void disconnectInstances();
   void endGestures();
   void scheduleRestart();
   void killLater(pid_t pid);
@@ -305,6 +305,8 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
   // Whether the process pid_ still lives; its exit handler clears it.
   std::shared_ptr<bool> alive_;
   bool ready_ = false;
+  // The version of the protocol the editor said hello with.
+  int64_t version_ = 0;
   // The connection of the editor's socket pair.
   uint64_t connection_ = 0;
   // Starts in a row that never said hello.
@@ -801,6 +803,7 @@ void EditorHost::detach(Plugin* plugin, EditorView* view) {
   const auto it = clients_.find(plugin->instance());
   if (it == clients_.end() || it->second.view != view) return;
   it->second.view = nullptr;
+  plugin->hideEditor();
   if (!anyView()) stopTimer();
   if (!ready_) {
     if (!anyView()) stopProcess();
@@ -845,6 +848,10 @@ void EditorHost::open(uint32_t instance) {
   send(instance, welcome);
   send(instance, place);
   send(instance, message("show"));
+  std::weak_ptr<EditorHost> weak = shared_from_this();
+  plugin->connectEditor(this, version_, [weak, instance](aud::Json json, bool droppable) {
+    if (auto self = weak.lock()) self->send(instance, std::move(json), droppable);
+  });
 }
 
 void EditorHost::startTimer() {
@@ -1019,7 +1026,7 @@ void EditorHost::killLater(pid_t pid) {
 
 void EditorHost::stopProcess() {
   endGestures();
-  releaseNotes();
+  disconnectInstances();
   ready_ = false;
   connection_ = 0;
   token_.clear();
@@ -1047,6 +1054,7 @@ void EditorHost::connectionLost(uint64_t connection) {
   ready_ = false;
   connection_ = 0;
   endGestures();
+  disconnectInstances();
   if (pid_ > 0) killLater(pid_);
 }
 
@@ -1079,21 +1087,15 @@ void EditorHost::exited(pid_t pid, int status) {
   if (!ready_) ++failedStarts_;
   ready_ = false;
   endGestures();
-  releaseNotes();
+  disconnectInstances();
   if (server_ != nullptr && connection_ != 0) server_->disconnect(connection_);
   connection_ = 0;
   // A crashed editor of an open view comes back.
   if (anyView()) scheduleRestart();
 }
 
-void EditorHost::releaseNotes() {
-  for (const auto& entry : clients_) {
-    const size_t released = entry.second.plugin->releaseEditorNotes();
-    if (released > 0) {
-      logInfo("Instance " + std::to_string(entry.first) + ": " + std::to_string(released) +
-              " notes of the editor end without it");
-    }
-  }
+void EditorHost::disconnectInstances() {
+  for (const auto& entry : clients_) entry.second.plugin->disconnectEditor(this);
 }
 
 void EditorHost::handle(const aud::Json& json, uint64_t connection) {
@@ -1115,6 +1117,8 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
     server_->authenticate(connection);
     failedStarts_ = 0;
     ready_ = true;
+    version_ = integerIn(json, "version", 0, std::numeric_limits<int32_t>::max())
+                   .value_or(0);
     logInfo("The editor said hello");
     for (const auto& entry : clients_) {
       if (entry.second.view != nullptr) open(entry.first);
@@ -1129,6 +1133,10 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
   if (it == clients_.end()) return;
   Plugin* plugin = it->second.plugin;
   EditorView* view = it->second.view;
+  if (kind == "graph") {
+    plugin->editorGraph(this, json);
+    return;
+  }
   if (kind == "midi") {
     const aud::Json* bytes = json.find("bytes");
     if (bytes == nullptr || !bytes->isArray() ||
@@ -1141,7 +1149,14 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
       if (!byte.isInteger() || byte.integer() < 0 || byte.integer() > 255) return;
       midi.push_back(static_cast<uint8_t>(byte.integer()));
     }
-    if (!plugin->editorMidi(midi)) logError("The editor's MIDI overflowed");
+    const aud::Json* hostOnly = json.find("hostOnly");
+    if (!plugin->editorMidi(
+            this, midi,
+            integerIn(json, "at", std::numeric_limits<int64_t>::min(),
+                      std::numeric_limits<int64_t>::max()),
+            hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean)) {
+      logError("The editor's MIDI overflowed");
+    }
     return;
   }
   if (kind == "settings") {

@@ -57,7 +57,12 @@
 #include <functional>
 #include <cstdio>
 #include <cstring>
+#include <mach/thread_policy.h>
+
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "pluginterfaces/base/ibstream.h"
@@ -141,6 +146,38 @@ void writeWav(const std::string& path, const std::vector<float>& left,
   std::fclose(file);
 }
 
+// What a DAW hears from the controller.
+class Handler : public IComponentHandler, public IComponentHandler2 {
+ public:
+  tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
+  tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override {
+    edits.push_back({id, value});
+    return kResultOk;
+  }
+  tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+  tresult PLUGIN_API restartComponent(int32) override { return kResultOk; }
+  tresult PLUGIN_API setDirty(TBool state) override {
+    dirty += state ? 1 : 0;
+    return kResultOk;
+  }
+  tresult PLUGIN_API requestOpenEditor(FIDString) override { return kResultOk; }
+  tresult PLUGIN_API startGroupEdit() override { return kResultOk; }
+  tresult PLUGIN_API finishGroupEdit() override { return kResultOk; }
+  tresult PLUGIN_API queryInterface(const TUID iid, void** object) override {
+    QUERY_INTERFACE(iid, object, FUnknown::iid, IComponentHandler)
+    QUERY_INTERFACE(iid, object, IComponentHandler::iid, IComponentHandler)
+    QUERY_INTERFACE(iid, object, IComponentHandler2::iid, IComponentHandler2)
+    *object = nullptr;
+    return kNoInterface;
+  }
+  // It lives on the stack of the test.
+  uint32 PLUGIN_API addRef() override { return 1; }
+  uint32 PLUGIN_API release() override { return 1; }
+
+  std::vector<std::pair<ParamID, ParamValue>> edits;
+  int dirty = 0;
+};
+
 // One plugin instance and the buffers of its process calls.
 class Instance {
  public:
@@ -191,6 +228,17 @@ class Instance {
     active_ = false;
   }
 
+  // The tempo of the host, and what it feeds the input: a sine of a quarter of
+  // full scale, or nothing.
+  double tempo = 120;
+  bool feedsInput = false;
+
+  // Whether the output is off: its channels have no buffers then.
+  bool hasOutput = true;
+
+  // The frames rendered so far.
+  int64 position() const { return position_; }
+
   // The parameter changes and events of the next block.
   ParameterChanges& changes() { return changes_; }
   EventList& events() { return events_; }
@@ -202,10 +250,11 @@ class Instance {
     float* channels[2] = {left_.data(), right_.data()};
     AudioBusBuffers output{};
     output.numChannels = 2;
-    output.channelBuffers32 = channels;
+    float* none[2] = {nullptr, nullptr};
+    output.channelBuffers32 = hasOutput ? channels : none;
     ProcessContext context{};
     context.state = ProcessContext::kTempoValid | ProcessContext::kTimeSigValid;
-    context.tempo = 120;
+    context.tempo = tempo;
     context.timeSigNumerator = 4;
     context.timeSigDenominator = 4;
     context.sampleRate = kSampleRate;
@@ -214,7 +263,15 @@ class Instance {
     data.processMode = mode_;
     data.symbolicSampleSize = kSample32;
     data.numSamples = block_;
-    data.numInputs = 0;
+    // The DAW hands the same buffers for the input and the output.
+    AudioBusBuffers input{};
+    input.numChannels = 2;
+    input.channelBuffers32 = channels;
+    for (int32 i = 0; feedsInput && i < block_; ++i) {
+      left_[i] = right_[i] = inputAt(position_ + i);
+    }
+    data.numInputs = feedsInput ? 1 : 0;
+    data.inputs = feedsInput ? &input : nullptr;
     data.numOutputs = 1;
     data.outputs = &output;
     data.inputParameterChanges = &changes_;
@@ -230,6 +287,33 @@ class Instance {
     changes_.clearQueue();
     events_.clear();
     return elapsed;
+  }
+
+  // The sample of the input at a frame.
+  static float inputAt(int64 frame) {
+    return static_cast<float>(
+        0.25 * std::sin(2 * M_PI * 440 * static_cast<double>(frame) / kSampleRate));
+  }
+
+  // The notes the plugin sent to the DAW with the last block, as
+  // {frame, pitch, on}; call it after every block.
+  struct Note {
+    int64 frame;
+    int pitch;
+    bool on;
+  };
+  void takeNotes(std::vector<Note>* notes) {
+    for (int32 i = 0; i < output_.getEventCount(); ++i) {
+      Event e{};
+      if (output_.getEvent(i, e) != kResultOk) continue;
+      const int64 frame = position_ - block_ + e.sampleOffset;
+      if (e.type == Event::kNoteOnEvent) {
+        notes->push_back({frame, e.noteOn.pitch, true});
+      } else if (e.type == Event::kNoteOffEvent) {
+        notes->push_back({frame, e.noteOff.pitch, false});
+      }
+    }
+    output_.clear();
   }
 
   // The notes the plugin sent to the DAW since the last call, as
@@ -324,6 +408,383 @@ double peakOf(const std::vector<float>& left, const std::vector<float>& right,
 bool finite(const std::vector<float>& samples) {
   return std::all_of(samples.begin(), samples.end(),
                      [](float s) { return std::isfinite(s); });
+}
+
+// The parameter titled `title`.
+ParamID paramTitled(IEditController* controller, const std::string& title) {
+  for (int32 i = 0; i < controller->getParameterCount(); ++i) {
+    ParameterInfo info{};
+    if (controller->getParameterInfo(i, info) == kResultOk &&
+        text(info.title) == title) {
+      return info.id;
+    }
+  }
+  return kNoParamId;
+}
+
+bool writeBytes(const std::string& path, const void* data, size_t size) {
+  FILE* file = std::fopen(path.c_str(), "wb");
+  if (file == nullptr) return false;
+  const bool ok = std::fwrite(data, 1, size, file) == size;
+  std::fclose(file);
+  return ok;
+}
+
+std::vector<char> readBytes(const std::string& path) {
+  std::vector<char> bytes;
+  if (FILE* file = std::fopen(path.c_str(), "rb")) {
+    char chunk[4096];
+    size_t got = 0;
+    while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) {
+      bytes.insert(bytes.end(), chunk, chunk + got);
+    }
+    std::fclose(file);
+  }
+  return bytes;
+}
+
+// A new instance with the state in `bytes`; a tenth of a second of a note as
+// it renders offline, empty when it refuses the state.
+std::vector<float> renderState(VST3::Hosting::PluginFactory& factory,
+                               const VST3::UID& cid, FUnknown* host,
+                               const std::vector<char>& bytes) {
+  Instance instance(factory, cid, host);
+  MemoryStream state(const_cast<char*>(bytes.data()),
+                     static_cast<TSize>(bytes.size()));
+  if (!instance.valid() ||
+      instance.component()->setState(&state) != kResultOk ||
+      !instance.start(kOffline, 480)) {
+    return {};
+  }
+  // The changes of the state are over before the note starts.
+  for (int32 b = 0; b < 10; ++b) instance.process();
+  std::vector<float> left;
+  std::vector<float> right;
+  instance.note(true, 0, 60, 0);
+  for (int32 b = 0; b < 10; ++b) instance.process(&left, &right);
+  return left;
+}
+
+// Writes the state of an instance with changed values and what it renders:
+// how test/host/fixtures was made with version 1.0.0 of the shell.
+bool writeFixture(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
+                  FUnknown* host, const std::string& directory) {
+  Instance instance(factory, cid, host);
+  ParameterInfo preset{};
+  if (!instance.valid() || !presetParam(instance.controller(), &preset) ||
+      !instance.start(kOffline, 480)) {
+    return false;
+  }
+  instance.setParam(preset.id, 1.0);
+  for (int32 b = 0; b < 4; ++b) instance.process();
+  instance.setParam(paramTitled(instance.controller(), "Cutoff"), 0.625);
+  instance.setParam(paramTitled(instance.controller(), "Volume"), 0.75);
+  instance.setParam(paramTitled(instance.controller(), "Brightness"), 0.25);
+  for (int32 b = 0; b < 4; ++b) instance.process();
+  MemoryStream state;
+  if (instance.component()->getState(&state) != kResultOk) return false;
+  const std::vector<char> bytes(state.getData(),
+                                state.getData() + state.getSize());
+  const std::vector<float> sound = renderState(factory, cid, host, bytes);
+  return !sound.empty() &&
+         writeBytes(directory + "/state.vststate", bytes.data(), bytes.size()) &&
+         writeBytes(directory + "/state.f32", sound.data(),
+                    sound.size() * sizeof(float));
+}
+
+// A state of version 1.0.0 still sounds as it did.
+void checkOldState(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
+                   FUnknown* host, const std::string& directory) {
+  const std::vector<float> now = renderState(
+      factory, cid, host, readBytes(directory + "/state.vststate"));
+  const std::vector<char> bytes = readBytes(directory + "/state.f32");
+  std::vector<float> then(bytes.size() / sizeof(float));
+  if (!then.empty()) std::memcpy(then.data(), bytes.data(), bytes.size());
+  double furthest = then.empty() || then.size() != now.size() ? 1 : 0;
+  for (size_t i = 0; i < then.size() && i < now.size(); ++i) {
+    furthest = std::max(furthest, std::fabs(double(then[i]) - now[i]));
+  }
+  report("oldState", furthest < 1e-5 && peakOf(now, now, 0, now.size()) > 0.01,
+         "\"furthest\":" + std::to_string(furthest));
+}
+
+// The state of an instance; empty when it gives none.
+std::vector<char> stateOf(Instance& instance) {
+  MemoryStream state;
+  if (instance.component()->getState(&state) != kResultOk) return {};
+  return {state.getData(), state.getData() + state.getSize()};
+}
+
+// The line of the editor's log for `step`, empty while it is not there.
+std::string editorLine(const std::string& log, const std::string& step) {
+  const std::vector<char> bytes = readBytes(log);
+  const std::string text(bytes.begin(), bytes.end());
+  const size_t at = text.find("{\"editor\":\"" + step + "\"");
+  if (at == std::string::npos) return {};
+  return text.substr(at, text.find('\n', at) - at);
+}
+
+double numberIn(const std::string& line, const std::string& key) {
+  const size_t at = line.find("\"" + key + "\":");
+  return at == std::string::npos ? -1 : std::atof(line.c_str() + at + key.size() + 3);
+}
+
+// Gives the calling thread the scheduling of an audio thread, so that what is
+// late is the plugin's fault.
+void becomeRealtime(double period) {
+  mach_timebase_info_data_t timebase;
+  mach_timebase_info(&timebase);
+  const double ticks = 1e9 * timebase.denom / timebase.numer;
+  thread_time_constraint_policy_data_t policy{};
+  policy.period = static_cast<uint32_t>(period * ticks);
+  policy.computation = static_cast<uint32_t>(period * 0.5 * ticks);
+  policy.constraint = static_cast<uint32_t>(period * ticks);
+  policy.preemptible = 1;
+  thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY,
+                    reinterpret_cast<thread_policy_t>(&policy),
+                    THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+}
+
+// The plugin of test/host/graph with its editor: the editor changes the graph
+// while blocks of 128 frames render in realtime, and what it built is in the
+// state. `log` is the file AUD_VST3_LOG names.
+void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
+                FUnknown* host, const std::string& log) {
+  Handler handler;
+  Instance a(factory, cid, host);
+  a.controller()->setComponentHandler(&handler);
+  a.tempo = 97;
+  a.start(kRealtime, kRealtimeBlock);
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp finishLaunching];
+  IPtr<IPlugView> view = owned(a.controller()->createView(ViewType::kEditor));
+  if (!view) {
+    report("graphEditor", false, "\"error\":\"no view\"");
+    return;
+  }
+  ViewRect size{};
+  view->getSize(&size);
+  NSWindow* window =
+      [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, size.getWidth(), size.getHeight())
+                                  styleMask:NSWindowStyleMaskTitled
+                                    backing:NSBackingStoreBuffered
+                                      defer:NO];
+  window.releasedWhenClosed = NO;
+  view->attached((__bridge void*)window.contentView, kPlatformTypeNSView);
+
+  std::atomic<bool> stop{false};
+  std::vector<Instance::Note> notes;
+  std::vector<float> left;
+  std::vector<float> right;
+  left.reserve(30 * static_cast<size_t>(kSampleRate));
+  right.reserve(30 * static_cast<size_t>(kSampleRate));
+  double longest = 0;
+  int late = 0;
+  const double budget = kRealtimeBlock / kSampleRate;
+  std::thread audio([&] {
+    becomeRealtime(budget);
+    double due = nowSeconds();
+    while (!stop) {
+      const double elapsed = a.process(&left, &right);
+      a.takeNotes(&notes);
+      longest = std::max(longest, elapsed);
+      late += elapsed > budget ? 1 : 0;
+      due += budget;
+      const double wait = due - nowSeconds();
+      if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+    }
+  });
+  const double end = nowSeconds() + 20;
+  const auto over = [&] {
+    return !editorLine(log, "done").empty() || !editorLine(log, "failed").empty();
+  };
+  while (nowSeconds() < end && !over()) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  }
+  // The timed notes are half a second ahead and take a third.
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+  stop = true;
+  audio.join();
+
+  const std::string welcome = editorLine(log, "welcome");
+  report("graphEditor",
+         numberIn(welcome, "version") == 4 && !editorLine(log, "done").empty() &&
+             editorLine(log, "error").empty() && editorLine(log, "failed").empty(),
+         "\"failed\":\"" + std::string(editorLine(log, "failed").empty() ? "" : "see log") + "\"");
+  report("graphAdopted", numberIn(editorLine(log, "adopted"), "ms") > 0 && late == 0,
+         "\"ms\":" + std::to_string(numberIn(editorLine(log, "adopted"), "ms")) +
+             ",\"blocks\":" + std::to_string(left.size() / kRealtimeBlock) +
+             ",\"late\":" + std::to_string(late) + ",\"maxMs\":" +
+             std::to_string(longest * 1000) + ",\"budgetMs\":" +
+             std::to_string(budget * 1000));
+  report("transport", numberIn(editorLine(log, "transport"), "tempo") == 97, "");
+
+  // The notes arrive at their frames; the one for the host only is not heard.
+  const int64 at = static_cast<int64>(numberIn(editorLine(log, "notes"), "at"));
+  const auto isNote = [&](size_t i, int64 frame, int pitch, bool on) {
+    return notes.size() > i && notes[i].frame == frame &&
+           notes[i].pitch == pitch && notes[i].on == on;
+  };
+  report("timedNotes",
+         at > 0 && notes.size() == 4 && isNote(0, at, 64, true) &&
+             isNote(1, at + 4800, 64, false) && isNote(2, at + 9600, 65, true) &&
+             isNote(3, at + 14400, 65, false),
+         "\"count\":" + std::to_string(notes.size()));
+  const size_t from = static_cast<size_t>(std::max<int64>(0, at));
+  const double heard = peakOf(left, right, from + 480, from + 4800);
+  const double unheard = peakOf(left, right, from + 9600, from + 14400);
+  report("hostOnlyNote", heard > 0.05 && unheard < 1e-6,
+         "\"heard\":" + std::to_string(heard) + ",\"unheard\":" +
+             std::to_string(unheard));
+
+  // The DAW heard of the change, and of the parameter it shows.
+  const ParamID volume = paramTitled(a.controller(), "Volume");
+  const bool edited =
+      std::any_of(handler.edits.begin(), handler.edits.end(),
+                  [&](const auto& edit) { return edit.first == volume; });
+  // Its settings, which change the project too, are one change only.
+  report("dawHears", handler.dirty > 10 && edited,
+         "\"dirty\":" + std::to_string(handler.dirty) + ",\"edits\":" +
+             std::to_string(handler.edits.size()));
+  view->removed();
+  [window close];
+  a.stop();
+
+  // Without an editor another instance sounds the same, sample for sample.
+  const std::vector<char> state = stateOf(a);
+  const std::vector<float> first = renderState(factory, cid, host, state);
+  Instance b(factory, cid, host);
+  MemoryStream stream(const_cast<char*>(state.data()), static_cast<TSize>(state.size()));
+  const bool set = b.component()->setState(&stream) == kResultOk;
+  const auto render = [](Instance& instance) {
+    // The oscillator sounds until its first note and is gated from then on:
+    // both have had one, then a stop sets both back.
+    instance.start(kOffline, 480);
+    instance.note(true, 0, 60, 0);
+    for (int32 i = 0; i < 10; ++i) instance.process();
+    instance.note(false, 0, 60, 0);
+    for (int32 i = 0; i < 100; ++i) instance.process();
+    instance.stop();
+    instance.start(kOffline, 480);
+    for (int32 i = 0; i < 20; ++i) instance.process();
+    std::vector<float> l;
+    std::vector<float> r;
+    instance.note(true, 0, 60, 0);
+    for (int32 i = 0; i < 50; ++i) instance.process(&l, &r);
+    instance.note(false, 0, 60, 0);
+    for (int32 i = 0; i < 50; ++i) instance.process(&l, &r);
+    instance.stop();
+    return l;
+  };
+  const std::vector<float> ofA = render(a);
+  const std::vector<float> ofB = render(b);
+  double apart = 0;
+  for (size_t i = 0; i < ofA.size(); ++i) {
+    apart = std::max(apart, std::fabs(double(ofA[i]) - ofB[i]));
+  }
+  const bool sameState = stateOf(b) == state;
+  report("graphState",
+         set && !first.empty() && apart == 0 && peakOf(ofB, ofB, 0, ofB.size()) > 0.05 &&
+             sameState && state.size() > (1u << 20),
+         "\"bytes\":" + std::to_string(state.size()) + ",\"sameState\":" +
+             (sameState ? "true" : "false") + ",\"furthest\":" +
+             std::to_string(apart * 1e6) + "e-6");
+
+  // A graph this version cannot load, like one with a missing file: the rest of
+  // the state counts, and the project saved again is the same.
+  std::vector<char> strange = state;
+  const std::string type = "aud.graph.filter";
+  const std::string unknown = "aud.graph.nofilt";
+  for (auto found = std::search(strange.begin(), strange.end(), type.begin(), type.end());
+       found != strange.end();
+       found = std::search(found, strange.end(), type.begin(), type.end())) {
+    std::copy(unknown.begin(), unknown.end(), found);
+  }
+  Instance kept(factory, cid, host);
+  MemoryStream strangeStream(strange.data(), static_cast<TSize>(strange.size()));
+  const bool taken = kept.component()->setState(&strangeStream) == kResultOk;
+  const double master =
+      kept.controller()->getParamNormalized(volume);
+  report("projectKept",
+         taken && strange != state && stateOf(kept) == strange &&
+             master == a.controller()->getParamNormalized(volume),
+         "\"volume\":" + std::to_string(master));
+
+  // A preset the DAW chose while no block ran is in the graph it saves.
+  ParameterInfo preset{};
+  presetParam(a.controller(), &preset);
+  Instance chosen(factory, cid, host);
+  MemoryStream before(const_cast<char*>(state.data()), static_cast<TSize>(state.size()));
+  chosen.component()->setState(&before);
+  chosen.controller()->setParamNormalized(preset.id, 1);
+  const std::vector<char> quiet = stateOf(chosen);
+  Instance reopened(factory, cid, host);
+  MemoryStream after(const_cast<char*>(quiet.data()), static_cast<TSize>(quiet.size()));
+  reopened.component()->setState(&after);
+  const double level = reopened.controller()->getParamNormalized(volume);
+  const std::vector<float> ofQuiet = render(reopened);
+  const double ratio = peakOf(ofQuiet, ofQuiet, 0, ofQuiet.size()) /
+                       peakOf(ofA, ofA, 0, ofA.size());
+  report("chosenPreset",
+         reopened.controller()->getParamNormalized(preset.id) == 1 &&
+             std::fabs(ratio - 0.5) < 1e-3,
+         "\"volume\":" + std::to_string(level) + ",\"ratio\":" + std::to_string(ratio));
+
+  // A state restored before the preset of the save reached the controller.
+  chosen.controller()->setParamNormalized(preset.id, 0);
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  MemoryStream again(const_cast<char*>(state.data()), static_cast<TSize>(state.size()));
+  chosen.component()->setState(&again);
+  chosen.controller()->setParamNormalized(preset.id, 1);
+  stateOf(chosen);
+  MemoryStream last(const_cast<char*>(state.data()), static_cast<TSize>(state.size()));
+  chosen.component()->setState(&last);
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  report("restoredLast",
+         chosen.controller()->getParamNormalized(preset.id) == 0 &&
+             chosen.controller()->getParamNormalized(volume) == master &&
+             stateOf(chosen) == state,
+         "\"volume\":" + std::to_string(chosen.controller()->getParamNormalized(volume)));
+
+  // An output that is off has no buffers; the graph goes on.
+  Instance off(factory, cid, host);
+  off.hasOutput = false;
+  off.start(kOffline, 480);
+  for (int32 i = 0; i < 10; ++i) off.process();
+  FUnknownPtr<IProcessContextRequirements> asks(off.component());
+  report("outputOff",
+         asks && (asks->getProcessContextRequirements() &
+                  IProcessContextRequirements::kNeedTempo) != 0,
+         "");
+
+  // The input: off it is silence, on what the DAW sends comes out.
+  Instance c(factory, cid, host);
+  BusInfo bus{};
+  const bool isAux =
+      c.component()->getBusCount(kAudio, kInput) == 1 &&
+      c.component()->getBusInfo(kAudio, kInput, 0, bus) == kResultOk &&
+      bus.busType == kAux && (bus.flags & BusInfo::kDefaultActive) == 0;
+  std::vector<float> silent;
+  std::vector<float> loud;
+  std::vector<float> rest;
+  c.start(kOffline, 480);
+  for (int32 i = 0; i < 10; ++i) c.process(&silent, &rest);
+  c.stop();
+  c.component()->activateBus(kAudio, kInput, 0, true);
+  c.feedsInput = true;
+  c.start(kOffline, 480);
+  for (int32 i = 0; i < 10; ++i) c.process();
+  const int64 begin = c.position();
+  for (int32 i = 0; i < 10; ++i) c.process(&loud, &rest);
+  double furthest = 0;
+  for (size_t i = 0; i < loud.size(); ++i) {
+    furthest = std::max(
+        furthest, std::fabs(double(loud[i]) -
+                            Instance::inputAt(begin + static_cast<int64>(i))));
+  }
+  report("input", isAux && peakOf(silent, silent, 0, silent.size()) == 0 && furthest < 1e-6,
+         "\"furthest\":" + std::to_string(furthest));
 }
 
 // The frame the plugin's view shows: the IOSurface its layer holds, nil
@@ -761,6 +1222,9 @@ int main(int argc, char** argv) {
   bool killEditor = false;
   bool reframe = false;
   bool occlude = false;
+  std::string fixtures;
+  std::string newFixtures;
+  std::string graphLog;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--wav" && i + 1 < argc) wavDir = argv[++i];
@@ -777,6 +1241,9 @@ int main(int argc, char** argv) {
     else if (arg == "--kill-editor") killEditor = true;
     else if (arg == "--reframe") reframe = true;
     else if (arg == "--occlude") occlude = true;
+    else if (arg == "--fixtures" && i + 1 < argc) fixtures = argv[++i];
+    else if (arg == "--graph" && i + 1 < argc) graphLog = argv[++i];
+    else if (arg == "--write-fixtures" && i + 1 < argc) newFixtures = argv[++i];
     else if (arg == "--click" && i + 1 < argc) {
       click = std::sscanf(argv[++i], "%lf,%lf", &clickX, &clickY) == 2;
     }
@@ -812,6 +1279,15 @@ int main(int argc, char** argv) {
          "\"class\":\"" + className + "\",\"ms\":" +
              std::to_string((nowSeconds() - loadStart) * 1000));
   if (!a.valid()) return 1;
+  if (!newFixtures.empty()) {
+    report("writeFixtures", writeFixture(factory, cid, host, newFixtures), "");
+    return failures == 0 ? 0 : 1;
+  }
+  if (!fixtures.empty()) checkOldState(factory, cid, host, fixtures);
+  if (!graphLog.empty()) {
+    checkGraph(factory, cid, host, graphLog);
+    return failures == 0 ? 0 : 1;
+  }
 
   // The program list and the parameter "Preset".
   ParameterInfo preset{};
