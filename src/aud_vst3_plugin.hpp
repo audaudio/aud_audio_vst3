@@ -335,9 +335,6 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   std::unique_ptr<GraphSession> session_;
   const void* editorOwner_ = nullptr;
   std::shared_ptr<bool> sessionAlive_;
-  // Whether graphEdited() waits for the UI thread already.
-  std::shared_ptr<std::atomic<bool>> editPending_ =
-      std::make_shared<std::atomic<bool>>(false);
   // The views and their open gestures (UI thread).
   std::vector<PluginObserver*> observers_;
   std::map<const PluginObserver*, std::set<uint32_t>> openEdits_;

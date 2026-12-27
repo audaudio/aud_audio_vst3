@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Do not mark a project as changed for temporary nodes
+
+Tell the DAW another latency while they are there
+Co-Authored-By: Claude Opus 5.6 [noreply@anthropic.com](mailto:noreply@anthropic.com)
+
 ## 1.1.1 - 2026-12-26
 
 ### Added
@@ -61,6 +70,7 @@
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
+
 
 ## 0.4.0 - 2026-10-26
 
@@ -188,6 +198,7 @@
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
+
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -236,6 +247,7 @@
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
+
 
 ## 0.0.2 - 2026-10-08
 

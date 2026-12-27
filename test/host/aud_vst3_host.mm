@@ -652,8 +652,10 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
   const auto over = [&] {
     return !editorLine(log, "done").empty() || !editorLine(log, "failed").empty();
   };
+  int settled = -1;
   while (nowSeconds() < end && !over()) {
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    if (settled < 0 && !editorLine(log, "settled").empty()) settled = handler.dirty;
   }
   // The timed notes are half a second ahead and take a third.
   [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
@@ -706,6 +708,17 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
 
   // Without an editor another instance sounds the same, sample for sample.
   const std::vector<char> state = stateOf(a);
+  // What the editor added for itself is no change and in no project, although
+  // it is still there: on a Mac the editor lives on without a view.
+  const auto isSaved = [&](const std::string& node) {
+    return std::search(state.begin(), state.end(), node.begin(), node.end()) !=
+           state.end();
+  };
+  report("temporaryNode",
+         numberIn(editorLine(log, "done"), "temporary") == 1 &&
+             handler.dirty == settled && isSaved("voice") && !isSaved("only-tried"),
+         "\"dirtyBefore\":" + std::to_string(settled) + ",\"dirty\":" +
+             std::to_string(handler.dirty));
   const std::vector<float> first = renderState(factory, cid, host, state);
   Instance b(factory, cid, host);
   MemoryStream stream(const_cast<char*>(state.data()), static_cast<TSize>(state.size()));
