@@ -126,5 +126,18 @@ Future<void> _play(AudShellClient client, int instance) async {
   await graph.adopted(
     graph.transaction((tx) => tx.connect(filter, out, toBus: 1)),
   );
-  _report('done');
+
+  // A node the editor needs for itself. The host counts from here on what it
+  // hears of changes.
+  _report('settled');
+  await Future<void>.delayed(const Duration(milliseconds: 300));
+  final tap = graph.createNode(
+    AudTap.typeId,
+    name: 'only-tried',
+    isTemporary: true,
+  );
+  await graph.adopted(graph.transaction((tx) => tx.connect(voice, tap)));
+  graph.setParam(tap, AudTap.interval, 0.05);
+  await graph.messages.firstWhere((message) => message.node == tap.handle);
+  _report('done', {'temporary': graph.isTemporary(tap) ? 1 : 0});
 }

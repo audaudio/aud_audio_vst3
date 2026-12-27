@@ -145,7 +145,10 @@ Future<void> main() async {
 - In beide Richtungen `AudShellGraph`, der Graph der Instanz: Mit
   `AudRemoteGraph.open(AudShellGraph.link(client.messages, client.send,
   instance: instance))` ändert der Editor, was die DAW spielt, sobald die
-  Begrüßung Version 4 nennt. `AudShellTransport` nennt ihm Tempo, Beat und
+  Begrüßung Version 4 nennt. Seine vorübergehenden Knoten (`isTemporary`) stehen in
+  keinem Projekt und melden das der DAW nicht als geändert; sie gehen, wenn die
+  Verbindung endet: unter Windows mit der Ansicht, unter macOS, wo der Editor ohne
+  Ansicht weiterlebt, mit seinem Prozess oder der Instanz. `AudShellTransport` nennt ihm Tempo, Beat und
   Sample-Position, solange seine Ansicht offen ist; `AudShellMidi` nimmt eine
   solche Position (`at`) und geht mit `hostOnly` nur an die DAW.
 

@@ -131,7 +131,10 @@ Future<void> main() async {
 - In both directions `AudShellGraph`, the graph of the instance: with
   `AudRemoteGraph.open(AudShellGraph.link(client.messages, client.send,
   instance: instance))` the editor changes what the DAW plays, once the welcome
-  names version 4. `AudShellTransport` tells it tempo, beat and sample position
+  names version 4. Its temporary nodes (`isTemporary`) are in no project and do not
+  mark the one of the DAW as changed; they go when the connection ends: with the
+  view on Windows, with the editor process or the instance on macOS, where the
+  editor lives on without a view. `AudShellTransport` tells it tempo, beat and sample position
   while its view is open; `AudShellMidi` takes such a position (`at`) and may go
   to the DAW only (`hostOnly`).
 - Every message names the plugin `instance` it belongs to;

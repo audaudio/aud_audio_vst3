@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 - 2026-12-27
+
+### Changed
+
+- Do not mark a project as changed for temporary nodes
+
 ## 1.1.1 - 2026-12-26
 
 ### Added

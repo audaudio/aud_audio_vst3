@@ -310,15 +310,21 @@ void Plugin::presetApplied(Engine& engine, uint32_t index) {
 // The engine tells of edits on its control thread; the DAW hears of them on its
 // UI thread, once for all that came until then.
 void Plugin::observeEdits() {
-  EditObserver observer;
-  observer.edited = [this, alive = alive_, pending = editPending_] {
-    if (pending->exchange(true)) return;
-    const bool posted = postToUi(alive, [this, pending] {
-      pending->store(false);
-      graphEdited();
-    });
-    if (!posted) pending->store(false);
+  const auto onUiThread = [this](void (Plugin::*task)()) {
+    return [this, task, alive = alive_,
+            pending = std::make_shared<std::atomic<bool>>(false)] {
+      if (pending->exchange(true)) return;
+      const bool posted = postToUi(alive, [this, task, pending] {
+        pending->store(false);
+        (this->*task)();
+      });
+      if (!posted) pending->store(false);
+    };
   };
+  EditObserver observer;
+  observer.edited = onUiThread(&Plugin::graphEdited);
+  // The DAW has nothing to save for them.
+  observer.temporarilyEdited = onUiThread(&Plugin::refreshLatency);
   observer.hostParamSet = [this, alive = alive_](uint32_t id, float plain) {
     postToUi(alive, [this, id, plain, restores = restores_.load()] {
       const ParamMapping* m = mapping(id);
