@@ -142,6 +142,16 @@ Future<void> main() async {
 - `audShellProtocolVersion` ist die Protokollversion, die Hello und
   Welcome tragen, `audAudioVst3Version` die Version des Pakets.
 
+- In beide Richtungen `AudShellGraph`, der Graph der Instanz: Mit
+  `AudRemoteGraph.open(AudShellGraph.link(client.messages, client.send,
+  instance: instance))` ändert der Editor, was die DAW spielt, sobald die
+  Begrüßung Version 4 nennt. Seine vorübergehenden Knoten (`isTemporary`) stehen in
+  keinem Projekt und melden das der DAW nicht als geändert; sie gehen, wenn die
+  Verbindung endet: unter Windows mit der Ansicht, unter macOS, wo der Editor ohne
+  Ansicht weiterlebt, mit seinem Prozess oder der Instanz. `AudShellTransport` nennt ihm Tempo, Beat und
+  Sample-Position, solange seine Ansicht offen ist; `AudShellMidi` nimmt eine
+  solche Position (`at`) und geht mit `hostOnly` nur an die DAW.
+
 ## Grenzen
 
 - macOS auf Apple Silicon und Windows auf x86-64; keine andere Plattform
@@ -239,6 +249,15 @@ Future<void> main() async {
   Unix-Domain-Socket in `%TEMP%` (`src/aud_vst3_editor_win.cpp`). Die Logs
   gehen an die Debug-Ausgabe (`OutputDebugString`).
 
+- Der geänderte Graph: Die Transaktionen eines Editors laufen auf dem
+  Kontroll-Thread, während die DAW spielt. Danach hält der Zustand das Dokument
+  und trägt die Kopf-Version 3, die Plugins vor 1.1.0 ablehnen; jeder andere
+  Zustand öffnet dort wie bisher.
+- Der Eingang: Mit `inputs` 1 in `plugin.json` gibt es einen Stereo-Hilfsbus, aus,
+  bis die DAW ihn einschaltet; die meisten DAWs zeigen ihn als Sidechain.
+- `host.js --graph` prüft beides mit einem Editor, der den Graphen ändert, während
+  Blöcke von 128 Frames in Echtzeit laufen.
+
 ## Status
 
 Vor 1.0 - die API kann sich zwischen Minor-Versionen ändern. Das
@@ -266,7 +285,9 @@ Beispiel-Plugin und startet den Test-Host darauf oder auf dem Bundle, das
 es bekommt (`--wav <dir>`, `--presets n`, `--realtime-seconds s`,
 `--editor s` mit `--snapshot <png>`, `--click x,y`, `--clicks n`,
 `--click-pause s`, `--cover`, `--hold-surfaces` und `--hold-seconds s`,
-`--resize-steps n`, `--reframe`, `--occlude` und `--kill-editor`).
+`--resize-steps n`, `--reframe`, `--occlude`, `--kill-editor` und
+`--loopback`, ein Synthesizer hinter dem Plugin, dessen Töne an seinem
+Eingang zurückkommen).
 `validate.js` startet den Validator des SDK auf den Bundles in
 `build/vst3` oder auf den angegebenen. `test-native.js` baut und startet
 die Unit-Tests des nativen Codes in `test/native`. `reaper-test.js` testet

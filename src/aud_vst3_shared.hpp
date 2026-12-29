@@ -14,7 +14,9 @@
 #define AUD_VST3_SHARED_HPP
 
 #include "aud_plugin_bundle.hpp"
+#include "aud_plugin_editor_midi.hpp"
 #include "aud_plugin_engine.hpp"
+#include "aud_plugin_graph.hpp"
 #include "aud_plugin_midi.hpp"
 #include "aud_plugin_packages.hpp"
 #include "aud_plugin_settings.hpp"

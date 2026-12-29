@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "name": "Aud Graph Test",
+  "vendor": "audaudio",
+  "url": "https://github.com/audaudio/aud_audio_vst3",
+  "version": "0.2.0",
+  "bundleId": "com.example.audAudioVst3GraphTest",
+  "classId": "41554433455841504C45000000000002",
+  "subCategories": "Instrument|Synth",
+  "packages": [],
+  "document": "document.json",
+  "presets": "presets.json",
+  "content": [],
+  "inputs": 1,
+  "voiceBudget": 0,
+  "parameters": [{ "node": "out", "param": "master", "name": "Volume" }],
+  "controls": [],
+  "editor": "GraphEditor.app"
+}

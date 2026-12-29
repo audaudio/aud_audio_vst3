@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "default": "plain",
+  "presets": [
+    { "id": "plain", "name": "Plain", "nodes": {} },
+    {
+      "id": "quiet",
+      "name": "Quiet",
+      "nodes": {
+        "out": {
+          "schema": 1,
+          "type": "aud.graph.mixer",
+          "params": { "master": 0.25 }
+        }
+      }
+    }
+  ]
+}
