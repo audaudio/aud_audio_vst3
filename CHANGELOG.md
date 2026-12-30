@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Merge the notes of several sources in front of one target
+- Update the dependencies
 
 ## 1.2.0 - 2026-12-30
 
