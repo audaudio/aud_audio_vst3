@@ -263,6 +263,7 @@ Future<void> main() async {
   and not to a view. It starts with the first view, or with `setActive` when the state
   holds a graph an editor made, and ends with `terminate`. On Windows a view that
   goes waits 300 ms at most until the editor has left its window (`hide`, `hidden`).
+  A state the DAW restores brings it a new welcome.
 - Windows (ticket 38, decisions plugin-008 and plugin-009): the bundle is
   an x86-64 DLL in `Contents\x86_64-win`, built by the clang++ of Visual
   Studio against the static C++ runtime; it exports only `GetPluginFactory`,

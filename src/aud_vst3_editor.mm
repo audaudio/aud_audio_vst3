@@ -31,7 +31,8 @@
 // lives that had a view, or that became active with a graph an editor made: that
 // one gets its welcome without a view, and a view comes and goes on the running
 // editor. A crashed or hung editor is restarted while a view is open or an
-// instance keeps it, at most every 2 s and five times in a row without a hello. Gestures a closed view or a lost editor
+// instance keeps it, at most every 2 s and five times in a row that fail: without a
+// hello, or without a view within ten seconds after it. Gestures a closed view or a lost editor
 // left open are ended in the DAW. Nothing here waits for the editor
 // process: the socket's outbox is bounded, Mach sends time out at once. The
 // editor quits when the socket ends or the DAW process exits.
@@ -90,6 +91,10 @@ constexpr int kMaxFailedStarts = 5;
 
 // The shortest time from one start of a crashed editor to the next.
 constexpr int64_t kRestartIntervalNs = 2'000'000'000;
+
+// How long an editor without a view has to run after its hello, so that it counts as
+// one that starts.
+constexpr int64_t kStableNs = 10'000'000'000;
 
 // How long an editor whose last view closed stays warm.
 constexpr double kWarmSeconds = 10;
@@ -183,6 +188,16 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
   void keep(Plugin* plugin, HostedEditor* hosted);
 
   // ...........................................................................
+  // Welcomes the editor that stays for `plugin` anew: the settings it has are those
+  // of another state, and it would write them over the restored ones.
+  void welcomeAgain(Plugin* plugin) {
+    const auto it = clients_.find(plugin->instance());
+    if (it == clients_.end() || !it->second.keeps || !it->second.isWelcome) return;
+    it->second.isWelcome = false;
+    if (ready_) open(plugin->instance());
+  }
+
+  // ...........................................................................
   // Whether the editor shows `plugin` or stays for it without a view.
   bool serves(const Plugin* plugin) const {
     const auto it = clients_.find(plugin->instance());
@@ -243,6 +258,7 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
   void start(Client& client);
   void stopLater();
   void ensureProcess(Plugin* plugin);
+  bool startProcess(Plugin* plugin);
   bool spawn(Plugin* plugin);
   void stopProcess();
   void open(uint32_t instance);
@@ -272,8 +288,10 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
   int64_t version_ = 0;
   // The connection of the editor's socket pair.
   uint64_t connection_ = 0;
-  // Starts in a row that never said hello.
+  // Starts in a row that never said hello, or that ended soon after it while no
+  // view was open; and when the editor said hello, 0 before.
   int failedStarts_ = 0;
+  int64_t helloNs_ = 0;
   NSTimer* timer_ = nil;
   uint64_t detachCount_ = 0;
   int64_t lastRestart_ = 0;
@@ -323,6 +341,8 @@ class HostedEditor : public EditorState, public PluginObserver {
   void presetChanged(uint32_t index) override {
     if (host_->serves(plugin_)) host_->send(plugin_->instance(), presetMessage(index));
   }
+
+  void stateRestored() override { host_->welcomeAgain(plugin_); }
 
   // ###########################################################################
   // The host
@@ -874,6 +894,16 @@ void EditorHost::checkVisibility() {
 
 void EditorHost::ensureProcess(Plugin* plugin) {
   if (pid_ > 0) return;
+  helloNs_ = 0;
+  if (startProcess(plugin)) return;
+  // Nothing exits that would start it again.
+  ++failedStarts_;
+  lastRestart_ = nowNs();
+  if (isNeeded()) scheduleRestart();
+}
+
+// Makes the channels and starts the process; false when one of them fails.
+bool EditorHost::startProcess(Plugin* plugin) {
   std::weak_ptr<EditorHost> weak = shared_from_this();
   if (server_ == nullptr) {
     server_ = std::make_shared<SocketServer>(
@@ -897,7 +927,7 @@ void EditorHost::ensureProcess(Plugin* plugin) {
     if (!server_->startPaired()) {
       logError("The editor's socket does not start");
       server_.reset();
-      return;
+      return false;
     }
   }
   if (surfaces_ == nullptr) {
@@ -919,11 +949,11 @@ void EditorHost::ensureProcess(Plugin* plugin) {
     if (!surfaces_->start(group.empty() ? kDefaultMachPrefix : group)) {
       logError("The editor's Mach port does not register");
       surfaces_.reset();
-      return;
+      return false;
     }
   }
   surfaces_->reset();
-  spawn(plugin);
+  return spawn(plugin);
 }
 
 bool EditorHost::spawn(Plugin* plugin) {
@@ -1054,10 +1084,10 @@ void EditorHost::connectionLost(uint64_t connection) {
 }
 
 // A new editor for the open views and the instances that keep one, at most every
-// 2 s, and not after five starts in a row that never said hello.
+// 2 s, and not after five starts in a row that failed.
 void EditorHost::scheduleRestart() {
   if (failedStarts_ >= kMaxFailedStarts) {
-    logError("The editor gave up after five starts without a hello");
+    logError("The editor gave up after five starts that failed");
     return;
   }
   const int64_t wait =
@@ -1079,7 +1109,11 @@ void EditorHost::exited(pid_t pid, int status) {
   if (pid != pid_) return;
   logInfo("The editor exited with status " + std::to_string(status));
   pid_ = 0;
-  if (!ready_) ++failedStarts_;
+  // While nobody has the window open, one that ends right after its hello, e.g. for
+  // what the project holds, would start again for ever.
+  const bool isStable =
+      helloNs_ != 0 && (anyView() || nowNs() - helloNs_ >= kStableNs);
+  failedStarts_ = isStable ? 0 : failedStarts_ + 1;
   ready_ = false;
   endGestures();
   disconnectInstances();
@@ -1113,7 +1147,7 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
       return;
     }
     server_->authenticate(connection);
-    failedStarts_ = 0;
+    helloNs_ = nowNs();
     ready_ = true;
     version_ = integerIn(json, "version", 0, std::numeric_limits<int32_t>::max())
                    .value_or(0);

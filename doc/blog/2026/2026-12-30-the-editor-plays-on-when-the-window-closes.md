@@ -28,7 +28,10 @@ found in the LICENSE file in the root of this package.
   editor made. Not with `initialize`, which a DAW calls for a scan as well. A new
   instance and a project of before start no process
 - With `terminate` it ends. Switching an instance off and on leaves it alone. After a
-  crash it is back within two seconds
+  crash it is back within two seconds; one that ends five times in a row within ten
+  seconds of its start, with no window open, waits for the next view
+- A state the DAW restores meanwhile, e.g. with an undo, brings the editor a new
+  welcome
 
 ## On Windows
 

@@ -10,6 +10,7 @@
 ### Changed
 
 - Keep the editor of an instance without a view
+- Bring a restored state to an editor that stays
 
 ## 1.1.2 - 2026-12-27
 

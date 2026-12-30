@@ -230,6 +230,9 @@ class PortInstance {
 
   Handler handler;
 
+  // The most events the list of the DAW takes with one block; set before start().
+  int32 roomOfDaw = kMaxEvents;
+
  private:
   void run() {
     const double period = frames_ / kSampleRate;
@@ -238,7 +241,7 @@ class PortInstance {
     std::vector<float> right(static_cast<size_t>(frames_));
     float* channels[2] = {left.data(), right.data()};
     EventList in(kMaxEvents);
-    EventList out(kMaxEvents);
+    EventList out(roomOfDaw);
     ParameterChanges changes(256);
     const auto start = Clock::now();
     for (int64 block = 0; !stopping_; ++block) {
@@ -563,6 +566,7 @@ class PortChecks : private Checks {
     const int64 way = checkWay();
     checkRemote(way);
     checkRoom();
+    checkFullList();
     checkHeld();
     host_.detach();
   }
@@ -866,6 +870,31 @@ class PortChecks : private Checks {
   }
 
   // ...........................................................................
+  // A DAW whose list of events takes 50 of a block gets all of them, one block after
+  // the other.
+  void checkFullList() {
+    a_.stop();
+    a_.roomOfDaw = 50;
+    a_.start(128);
+    a_.take();
+    a_.order(4, 20);
+    waitFor("controllers20", 5);
+    host_.pump(2);
+    std::vector<int> next(static_cast<size_t>(kOutputs), 0);
+    bool isOrdered = true;
+    const std::vector<Midi> left = a_.take();
+    for (const Midi& m : left) {
+      isOrdered = isOrdered && m.data2 == next[static_cast<size_t>(m.bus)]++;
+    }
+    a_.stop();
+    a_.roomOfDaw = kMaxEvents;
+    a_.start(128);
+    report("portFullList", left.size() == 1280 && isOrdered,
+           "\"events\":" + std::to_string(left.size()) + ",\"ordered\":" +
+               truth(isOrdered));
+  }
+
+  // ...........................................................................
   // An editor that ends while it holds notes at several outputs leaves none open.
   void checkHeld() {
     a_.take();
@@ -903,9 +932,11 @@ class StayChecks : private Checks {
     PortInstance b(host_);
     if (!start(b)) return;
     checkRemote("staysRemote", b);
+    checkRestored(b);
     checkViews(b);
     checkUnanswered(b);
     checkRestart(b);
+    checkGivesUp(b);
     checkEnd(b);
   }
 
@@ -1002,6 +1033,20 @@ class StayChecks : private Checks {
   }
 
   // ...........................................................................
+  // A state that comes while the editor runs, as with an undo or a preset of the DAW,
+  // reaches it: the same editor gets a new welcome, and plays on.
+  void checkRestored(PortInstance& b) {
+    const size_t before = countOf("welcome");
+    const bool isSet = b.setState(state_);
+    const std::string welcome = waitForCount("welcome", before + 1, 5);
+    const size_t answers = answersOf(b, 10);
+    report("staysRestored",
+           isSet && numberIn(welcome, "pid") == static_cast<double>(pid_) &&
+               countOf("welcome") == before + 1 && answers == 20,
+           "\"answers\":" + std::to_string(answers));
+  }
+
+  // ...........................................................................
   // Ten views open and close on the running editor while notes go: none is lost,
   // none hangs, and it is the same editor all the time.
   void checkViews(PortInstance& b) {
@@ -1085,6 +1130,27 @@ class StayChecks : private Checks {
                "\"seconds\":" + std::to_string(seconds) + ",\"answers\":" +
                    std::to_string(answers),
                ended, held);
+  }
+
+  // ...........................................................................
+  // An editor that ends again and again right after its hello, with no window open,
+  // is not started for ever; a view starts it again.
+  void checkGivesUp(PortInstance& b) {
+    int starts = 0;
+    for (; starts < 8; ++starts) {
+      const size_t before = countOf("welcome");
+      b.order(6, 1);
+      if (waitForCount("welcome", before + 1, 4).empty()) break;
+    }
+    const size_t before = countOf("welcome");
+    IPtr<IPlugView> view = owned(b.controller()->createView(ViewType::kEditor));
+    const bool isShown = view && host_.attach(view);
+    const std::string welcome = waitForCount("welcome", before + 1, 5);
+    host_.detach();
+    view = nullptr;
+    if (!welcome.empty()) pid_ = static_cast<int64>(numberIn(welcome, "pid"));
+    report("staysGivesUp", starts >= 3 && starts <= 5 && isShown && !welcome.empty(),
+           "\"starts\":" + std::to_string(starts));
   }
 
   // ...........................................................................

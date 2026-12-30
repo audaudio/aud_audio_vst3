@@ -280,7 +280,8 @@ Future<void> main() async {
   und keiner Ansicht. Er startet mit der ersten Ansicht oder mit `setActive`, wenn der
   Zustand einen Graphen eines Editors enthält, und endet mit `terminate`. Unter Windows
   wartet eine Ansicht, die geht, höchstens 300 ms, bis der Editor ihr Fenster verlassen
-  hat (`hide`, `hidden`). `host.js --stays` prüft es.
+  hat (`hide`, `hidden`). Ein Zustand, den die DAW zurückholt, bringt ihm eine neue
+  Begrüßung. `host.js --stays` prüft es.
 - Das Versuchs-Plugin (`test/trial`, `scripts/trial.js`): kein Teil der Shell,
   sondern ein Plugin, das in `AudPortTrial.log` im Home-Ordner aufschreibt, was
   eine DAW mit 64 MIDI-Ausgängen, zwei weiteren MIDI-Eingängen und bis zu 64

@@ -508,7 +508,8 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
                                             clamped);
     }
   }
-  // The next editor of the instance starts from them (its welcome).
+  // The next editor of the instance starts from them (its welcome), and one that
+  // stays gets a new one below.
   editorSettings_ = restored.editor;
   // The outputs have their names when this returns; a DAW may not like to hear
   // of it within the call.
@@ -517,6 +518,7 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
     postToUi(alive_, [this] { announceNames(); });
   }
   refreshLatency();
+  for (PluginObserver* observer : observers_) observer->stateRestored();
   keepEditorLater();
   return kResultOk;
 }
@@ -655,6 +657,7 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
     if (frames > 0) takeEditorMidi(data, *engine, frames);
     takeParams(data, *engine, frames);
     takeEvents(data, *engine, frames);
+    engine->publishRemote();
     uint32_t channels = 0;
     float** outputs = takeOutputs(data, frames, &channels);
     if (frames > 0 && outputs != nullptr) {
@@ -688,16 +691,22 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
 void Plugin::takeEditorMidi(ProcessData& data, Engine& engine,
                             uint32_t frames) AUD_VST3_NONBLOCKING {
   IEventList* out = data.outputEvents;
-  editorMidi_.take(engine.samplePosition(), frames,
-                   [&](const EditorMidiMessage& m, uint32_t offset) {
-                     if (!m.hostOnly) {
-                       addEvent(midiEvent(m.status, m.data1, m.data2, offset));
-                     }
-                     if (out != nullptr) sendToDaw(*out, m, offset);
-                   });
+  bool isFirst = true;
+  editorMidi_.take(
+      engine.samplePosition(), frames,
+      [&](const EditorMidiMessage& m, uint32_t offset) {
+        // A list that is full gets the rest with the next block: a note must not
+        // lose its end. A DAW that does not even take the first message takes none
+        // of its kind, and the graph does not wait for it.
+        if (out != nullptr && !sendToDaw(*out, m, offset) && !isFirst) return false;
+        isFirst = false;
+        if (!m.hostOnly) addEvent(midiEvent(m.status, m.data1, m.data2, offset));
+        return true;
+      });
 }
 
-void Plugin::sendToDaw(IEventList& out, const EditorMidiMessage& m,
+// False when the list of the DAW did not take the message.
+bool Plugin::sendToDaw(IEventList& out, const EditorMidiMessage& m,
                        uint32_t offset) AUD_VST3_NONBLOCKING {
   const int16 channel = static_cast<int16>(m.status & 0x0F);
   Event e{};
@@ -743,9 +752,10 @@ void Plugin::sendToDaw(IEventList& out, const EditorMidiMessage& m,
           static_cast<int8>((m.status & 0xF0) == 0xE0 ? m.data2 : 0);
       break;
     default:
-      return;
+      // No event of VST3 carries it.
+      return true;
   }
-  out.addEvent(e);
+  return out.addEvent(e) == kResultOk;
 }
 
 void Plugin::addEvent(const AudEvent& event) AUD_VST3_NONBLOCKING {

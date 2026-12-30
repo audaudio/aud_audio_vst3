@@ -70,6 +70,11 @@ class PluginObserver {
   // ...........................................................................
   // The preset at `index` plays now.
   virtual void presetChanged(uint32_t index) = 0;
+
+  // ...........................................................................
+  // The DAW restored a state: the settings of the editor, the names of the outputs
+  // and the graph are those of the project now.
+  virtual void stateRestored() = 0;
 };
 
 // #############################################################################
@@ -305,7 +310,7 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
                      uint32_t frames) AUD_VST3_NONBLOCKING;
   void takeEditorMidi(Steinberg::Vst::ProcessData& data, Engine& engine,
                       uint32_t frames) AUD_VST3_NONBLOCKING;
-  static void sendToDaw(Steinberg::Vst::IEventList& out,
+  static bool sendToDaw(Steinberg::Vst::IEventList& out,
                         const EditorMidiMessage& message,
                         uint32_t offset) AUD_VST3_NONBLOCKING;
   const float* const* takeInput(Steinberg::Vst::ProcessData& data,

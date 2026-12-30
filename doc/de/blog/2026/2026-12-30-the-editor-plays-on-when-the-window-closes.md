@@ -29,7 +29,11 @@ found in the LICENSE file in the root of this package.
   einen Scan aufruft. Eine neue Instanz und ein Projekt von früher starten keinen
   Prozess
 - Mit `terminate` endet er. Eine Instanz aus- und einzuschalten lässt ihn in Ruhe.
-  Nach einem Absturz ist er in zwei Sekunden zurück
+  Nach einem Absturz ist er in zwei Sekunden zurück; einer, der ohne offenes Fenster
+  fünfmal in Folge binnen zehn Sekunden nach dem Start endet, wartet auf die nächste
+  Ansicht
+- Ein Zustand, den die DAW inzwischen zurückholt, etwa mit einem Undo, bringt dem
+  Editor eine neue Begrüßung
 
 ## Unter Windows
 

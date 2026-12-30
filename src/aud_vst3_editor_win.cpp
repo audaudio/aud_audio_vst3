@@ -36,8 +36,9 @@
 // The editor runs in a job object that ends it with the DAW. It quits when
 // the socket ends; one that does not is ended with the job. An editor that
 // exits while its view is open, or while the instance keeps it, is started again,
-// at most every 2 s and five times in a row without a hello. Nothing waits for the
-// editor but a view that goes, 300 ms at most: the socket's outbox is bounded, and
+// at most every 2 s and five times in a row that fail: without a hello, or without a
+// view within ten seconds after it. Nothing waits for the editor but a view that goes,
+// 300 ms at most: the socket's outbox is bounded, and
 // a timer looks after the process.
 
 #include "aud_vst3_plugin.hpp"
@@ -88,6 +89,10 @@ constexpr int kMaxFailedStarts = 5;
 
 // The shortest time from one start of an editor to the next.
 constexpr int64_t kRestartIntervalNs = 2'000'000'000;
+
+// How long an editor without a view has to run after its hello, so that it counts as
+// one that starts.
+constexpr int64_t kStableNs = 10'000'000'000;
 
 // How often an instance looks after its editor.
 constexpr UINT kTickMs = 100;
@@ -274,6 +279,12 @@ class InstanceEditor : public EditorState, public PluginObserver {
     if (ready_) send(presetMessage(index));
   }
 
+  // The settings the editor has are those of another state, and it would write them
+  // over the restored ones. One that ends with its view has them from its welcome.
+  void stateRestored() override {
+    if (ready_ && keeps_ && canStay_) sendWelcome();
+  }
+
  private:
   // Whether an editor has to run: for a view, or for the instance, unless its
   // editor is one that cannot stay.
@@ -290,17 +301,23 @@ class InstanceEditor : public EditorState, public PluginObserver {
   bool spawn(const std::string& executable);
   void handle(const aud::Json& json, uint64_t connection);
   void open();
+  void sendWelcome();
+  void showView(EditorView* view);
   void show();
   bool hide();
   void connectionLost(uint64_t connection);
   void exited();
-  void stop();
+  void stop(DWORD graceMs = kQuitGraceMs);
   void endProcess();
   void closeProcess();
 
   Plugin* plugin_;
-  // The view the editor shows, null for none.
+  // The view the editor shows, null for none, and all that are open, the last one
+  // opened at the end.
   EditorView* view_ = nullptr;
+  std::vector<EditorView*> views_;
+  // The window the process was started for.
+  HWND parent_ = nullptr;
   // Whether the instance keeps its editor without a view, and whether the editor
   // is one that can.
   bool keeps_ = false;
@@ -319,6 +336,8 @@ class InstanceEditor : public EditorState, public PluginObserver {
   HANDLE job_ = nullptr;
   int64_t startedNs_ = 0;
   int64_t restartNs_ = 0;
+  // When the editor said hello, 0 before; the starts in a row that failed.
+  int64_t helloNs_ = 0;
   int failedStarts_ = 0;
 };
 
@@ -524,10 +543,18 @@ class EditorView : public CPluginView, public IPlugViewContentScaleSupport {
 // InstanceEditor
 
 void InstanceEditor::attach(EditorView* view) {
+  views_.push_back(view);
+  showView(view);
+}
+
+// Shows `view`, whose window is there, in the editor in the place of another one.
+void InstanceEditor::showView(EditorView* view) {
   // A process that belongs to another view does not come to this one; one that
   // stays leaves the window of the other first, which may be closed next.
-  const bool stays = keeps_ && canStay_;
-  if (process_ != nullptr && view_ != nullptr && !(stays && ready_ && hide())) stop();
+  if (process_ != nullptr && view_ != nullptr) {
+    const bool isAsked = keeps_ && canStay_ && ready_;
+    if (!isAsked || !hide()) stop(isAsked ? 0 : kQuitGraceMs);
+  }
   view_ = view;
   failedStarts_ = 0;
   // From the first view on the editor stays, if it is one that does.
@@ -541,14 +568,16 @@ void InstanceEditor::attach(EditorView* view) {
 }
 
 void InstanceEditor::detach(EditorView* view) {
+  views_.erase(std::remove(views_.begin(), views_.end(), view), views_.end());
   // Another view took its place.
   if (view != view_) return;
-  const bool stays = keeps_ && canStay_ && ready_ && hide();
+  const bool isAsked = keeps_ && canStay_ && ready_;
+  const bool stays = isAsked && hide();
   view_ = nullptr;
-  if (stays) return;
   // Also one that is still starting for this window. The timer starts another one
-  // when the instance keeps its editor.
-  stop();
+  // when the instance keeps its editor. One that did not answer had its time.
+  if (!stays) stop(isAsked ? 0 : kQuitGraceMs);
+  if (!views_.empty()) showView(views_.back());
 }
 
 void InstanceEditor::sendPlace() {
@@ -578,6 +607,7 @@ void InstanceEditor::startEditor() {
   const std::string executable =
       locate(plugin_->settings().editor, resolvedBundlePath());
   restartNs_ = nowNs() + kRestartIntervalNs;
+  helloNs_ = 0;
   if (!isFile(executable)) {
     logError("The editor " + plugin_->settings().editor + " is missing");
     failedStarts_ = kMaxFailedStarts;
@@ -629,13 +659,13 @@ void InstanceEditor::startEditor() {
 }
 
 bool InstanceEditor::spawn(const std::string& executable) {
-  const HWND parent = view_ != nullptr ? view_->window() : nullptr;
+  parent_ = view_ != nullptr ? view_->window() : nullptr;
   std::wstring commandLine = quoted(wide(executable));
   for (const std::string& arg :
        {std::string("--plugin-editor"), std::string("--socket"), server_->path(),
         std::string("--token"), token_, std::string("--instance"),
         std::to_string(plugin_->instance()), std::string("--parent"),
-        std::to_string(reinterpret_cast<uintptr_t>(parent))}) {
+        std::to_string(reinterpret_cast<uintptr_t>(parent_))}) {
     commandLine += L" " + quoted(wide(arg));
   }
   job_ = CreateJobObjectW(nullptr, nullptr);
@@ -695,7 +725,7 @@ bool InstanceEditor::spawn(const std::string& executable) {
   process_ = info.hProcess;
   startedNs_ = nowNs();
   logInfo("The editor " + std::to_string(info.dwProcessId) + " starts for instance " +
-          std::to_string(plugin_->instance()) + (parent == nullptr ? " without a view" : ""));
+          std::to_string(plugin_->instance()) + (parent_ == nullptr ? " without a view" : ""));
   return true;
 }
 
@@ -714,7 +744,7 @@ void InstanceEditor::handle(const aud::Json& json, uint64_t connection) {
     server_->authenticate(connection);
     connection_ = connection;
     ready_ = true;
-    failedStarts_ = 0;
+    helloNs_ = nowNs();
     version_ = integerIn(json, "version", 0, std::numeric_limits<int32_t>::max())
                    .value_or(0);
     logInfo("The editor said hello");
@@ -722,6 +752,12 @@ void InstanceEditor::handle(const aud::Json& json, uint64_t connection) {
     if (!isNeeded()) {
       logError("The editor is too old to stay without a view");
       stop();
+      return;
+    }
+    if (!canStay_ && view_ != nullptr && parent_ != view_->window()) {
+      // It knows the window of its command line only.
+      stop();
+      startEditor();
       return;
     }
     open();
@@ -778,15 +814,19 @@ void InstanceEditor::handle(const aud::Json& json, uint64_t connection) {
 // Sends the welcome, which makes the editor show the instance, then the place of
 // its view, if there is one.
 void InstanceEditor::open() {
-  std::optional<aud::Json> place;
-  if (view_ != nullptr) place = view_->place();
-  send(welcomeOf(*plugin_, place ? &*place : nullptr));
-  if (view_ != nullptr) show();
+  sendWelcome();
   // disconnectEditor() ends the calls before this goes.
   plugin_->connectEditor(
       this, version_,
       [this](aud::Json json, bool droppable) { send(std::move(json), droppable); },
       sendAtOnceTo(server_, plugin_->instance()));
+}
+
+void InstanceEditor::sendWelcome() {
+  std::optional<aud::Json> place;
+  if (view_ != nullptr) place = view_->place();
+  send(welcomeOf(*plugin_, place ? &*place : nullptr));
+  if (view_ != nullptr) show();
 }
 
 // A view came to the running editor.
@@ -836,10 +876,16 @@ void InstanceEditor::exited() {
   DWORD status = 0;
   if (process_ != nullptr) GetExitCodeProcess(process_, &status);
   logInfo("The editor exited with status " + std::to_string(status));
-  if (!ready_) ++failedStarts_;
+  // While nobody has the window open, one that ends right after its hello, e.g. for
+  // what the project holds, would start again for ever.
+  const bool isStable =
+      helloNs_ != 0 && (view_ != nullptr || nowNs() - helloNs_ >= kStableNs);
+  failedStarts_ = isStable ? 0 : failedStarts_ + 1;
   if (failedStarts_ >= kMaxFailedStarts) {
-    logError("The editor gave up after five starts without a hello");
+    logError("The editor gave up after five starts that failed");
   }
+  // What it sent last is for nobody any more.
+  if (alive_ != nullptr) *alive_ = false;
   ready_ = false;
   connection_ = 0;
   if (view_ != nullptr) plugin_->endEdits(view_);
@@ -851,12 +897,12 @@ void InstanceEditor::exited() {
 
 // Ends the editor: the end of the socket makes it quit, the job ends one that does
 // not.
-void InstanceEditor::stop() {
+void InstanceEditor::stop(DWORD graceMs) {
   if (alive_ != nullptr) *alive_ = false;
   ready_ = false;
   connection_ = 0;
   server_.reset();
-  if (process_ != nullptr) WaitForSingleObject(process_, kQuitGraceMs);
+  if (process_ != nullptr) WaitForSingleObject(process_, graceMs);
   plugin_->disconnectEditor(this);
   closeProcess();
 }
