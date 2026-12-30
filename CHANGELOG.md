@@ -6,6 +6,12 @@
 
 - Update the dependencies
 
+## 1.2.1 - 2026-12-30
+
+### Changed
+
+- Use placeholder names in the docs
+
 ## 1.2.0 - 2026-12-30
 
 ### Added
