@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 - 2026-12-30
+
+### Added
+
+- Add a test instrument with many MIDI ports
+- Add MIDI outputs that the editor names
+- Add a second MIDI input that reaches the editor
+
+### Changed
+
+- Send editor MIDI to the output it names
+- Check MIDI ports end to end with a test editor
+- Describe MIDI outputs, the second input and their checks
+- Share the host sources and use example identifiers
+- Share the test instance and split the port checks
+
 ## 1.1.2 - 2026-12-27
 
 ### Changed

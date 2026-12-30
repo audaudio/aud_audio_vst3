@@ -36,8 +36,11 @@
 
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstevents.h"
 
 #include "aud_spsc_queue.hpp"
+
+#include "aud_plugin_ports.hpp"
 
 #include "aud_vst3_config.hpp"
 #include "aud_vst3_shared.hpp"
@@ -248,10 +251,26 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // [UI thread] MIDI 1.0 `bytes` the editor played: their channel voice
   // messages play with the next block, or at the sample position `at` of the
   // graph, and leave through the event output, so that a MIDI track records
-  // them; with `hostOnly` they only leave. False when some were refused.
-  // Passed over when `owner` is not the one that is connected.
+  // them; with `hostOnly` they only leave, with a `port` from 1 on they only
+  // leave at that further output. False when some were refused. Passed over
+  // when `owner` is not the one that is connected.
   bool editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
-                  std::optional<int64_t> at, bool hostOnly);
+                  std::optional<int64_t> at, bool hostOnly, uint32_t port = 0);
+
+  // ...........................................................................
+  // [UI thread] A message of the editor of `owner` that both platforms handle
+  // alike: `portNames`. True when it took the message, whatever it did with
+  // it; a message of another editor than the connected one does nothing.
+  bool editorMessage(const void* owner, const aud::Json& message);
+
+  // ...........................................................................
+  // [UI thread] What the welcome says of the instance beyond its parameters:
+  // `midiPorts` and `hasRemoteInput`.
+  void describe(aud::Json* welcome) const;
+
+  // ...........................................................................
+  // The names of the MIDI outputs behind the first one.
+  const aud_plugin::Ports& ports() const { return *ports_; }
 
   // ###########################################################################
   // FUnknown
@@ -287,8 +306,10 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // [realtime] The parts of process().
   void takeParams(Steinberg::Vst::ProcessData& data, Engine& engine,
                   uint32_t frames) AUD_VST3_NONBLOCKING;
-  void takeEvents(Steinberg::Vst::ProcessData& data,
+  void takeEvents(Steinberg::Vst::ProcessData& data, Engine& engine,
                   uint32_t frames) AUD_VST3_NONBLOCKING;
+  void takeRemote(const Steinberg::Vst::Event& event, int64_t at,
+                  Engine& engine) AUD_VST3_NONBLOCKING;
   void takeTransport(Steinberg::Vst::ProcessData& data, Engine& engine,
                      uint32_t frames) AUD_VST3_NONBLOCKING;
   void takeEditorMidi(Steinberg::Vst::ProcessData& data, Engine& engine,
@@ -339,6 +360,16 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   std::vector<PluginObserver*> observers_;
   std::map<const PluginObserver*, std::set<uint32_t>> openEdits_;
   std::shared_ptr<EditorState> editorState_;
+  // The names of the MIDI outputs behind "MIDI Out", from the editor or the
+  // state.
+  std::unique_ptr<aud_plugin::Ports> ports_ = std::make_unique<aud_plugin::Ports>();
+
+  // [UI thread] Gives the event outputs the names of ports_.
+  void applyPortNames();
+
+  // [UI thread] Tells the DAW that the names of the buses changed and that
+  // the project did.
+  void announcePortNames();
   std::string editorSettings_;  // UI thread
   // Whether the views and the UI thread's blocks may still touch the
   // plugin; terminate clears it on the UI thread.
