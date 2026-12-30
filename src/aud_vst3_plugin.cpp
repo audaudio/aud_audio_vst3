@@ -18,6 +18,7 @@
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "public.sdk/source/vst/utility/stringconvert.h"
 
 #include "aud_vst3_bundle.hpp"
 #include "aud_vst3_midi.hpp"
@@ -29,6 +30,11 @@ using namespace Steinberg;
 using namespace Steinberg::Vst;
 
 namespace {
+
+// The name of a bus as the SDK keeps it.
+std::u16string utf16(const std::string& text) {
+  return VST3::StringConvert::convert(text);
+}
 
 // The header of the plugin state: magic, version, length, then the state
 // as JSON text. Version 1 was the spike's graph document, which the shell
@@ -148,6 +154,14 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   addEventInput(STR16("MIDI In"), kMidiChannels);
   // What the editor plays goes to the DAW, which records it on a MIDI track.
   addEventOutput(STR16("MIDI Out"), kMidiChannels);
+  // The further outputs exist from the start, whatever the state: a DAW counts
+  // them once. The editor names them; until then they are "Port 12".
+  ports_ = std::make_unique<Ports>(settings_.midiPorts);
+  for (uint32_t port = 1; port <= settings_.midiPorts; ++port) {
+    const std::u16string name = utf16(ports_->name(port));
+    addEventOutput(reinterpret_cast<const TChar*>(name.c_str()), kMidiChannels,
+                   kAux, BusInfo::kDefaultActive);
+  }
   engine_ = std::make_unique<Engine>();
   engine_->setSharedFolder(shared);
   if (!engine_->open(settings_.document, content, kDefaultSampleRate,
@@ -446,6 +460,12 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
   }
   // The next editor of the instance starts from them (its welcome).
   editorSettings_ = restored.editor;
+  // The names of the outputs, without an editor; the DAW hears of them behind
+  // this call, as it may read the buses again right after it.
+  if (ports_->restore(restored.ports)) {
+    applyPortNames();
+    if (!postToUi(alive_, [this] { announcePortNames(); })) announcePortNames();
+  }
   refreshLatency();
   return kResultOk;
 }
@@ -487,6 +507,7 @@ tresult PLUGIN_API Plugin::getState(IBStream* state) {
   }
   saved.editor = editorSettings_;
   saved.document = engine_->editedGraph();
+  saved.ports = ports_->saved();
   const std::string text = encodeState(saved);
   if (text.size() > kMaxLongStateLength) {
     logError("The state is longer than a project may keep: " +
@@ -1001,6 +1022,63 @@ bool Plugin::editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
   return engine_ != nullptr &&
          editorMidi_.play(bytes, at, hostOnly, engine_->samplePosition(),
                           sampleRate_);
+}
+
+// .............................................................................
+bool Plugin::editorMessage(const void* owner, const aud::Json& message) {
+  const aud::Json* type = message.find("type");
+  if (type == nullptr || !type->isString() || type->string != "portNames") {
+    return false;
+  }
+  if (owner != editorOwner_) return true;
+  const aud::Json* names = message.find("names");
+  if (names == nullptr || !names->isArray()) {
+    logError("The editor's port names are no list");
+    return true;
+  }
+  std::vector<std::string> list;
+  list.reserve(names->array.size());
+  for (const aud::Json& name : names->array) {
+    if (!name.isString()) {
+      logError("A port name of the editor is no text");
+      return true;
+    }
+    list.push_back(name.string);
+  }
+  bool changed = false;
+  std::string error;
+  if (!ports_->set(list, &changed, &error)) {
+    logError("The editor's port names are refused: " + error);
+    return true;
+  }
+  if (changed) {
+    applyPortNames();
+    announcePortNames();
+  }
+  return true;
+}
+
+void Plugin::describe(aud::Json* welcome) const {
+  welcome->set("midiPorts", aud::Json::ofNumber(settings_.midiPorts));
+  welcome->set("hasRemoteInput", aud::Json::ofBool(!settings_.remoteInput.empty()));
+}
+
+void Plugin::applyPortNames() {
+  BusList* outputs = getBusList(kEvent, kOutput);
+  if (outputs == nullptr) return;
+  for (uint32_t port = 1; port <= ports_->count() && port < outputs->size(); ++port) {
+    (*outputs)[port]->setName(utf16(ports_->name(port)));
+  }
+}
+
+void Plugin::announcePortNames() {
+  IComponentHandler* handler = getComponentHandler();
+  if (handler == nullptr) return;
+  handler->restartComponent(kIoTitlesChanged);
+  // The DAW offers to save the project with them.
+  if (FUnknownPtr<IComponentHandler2> handler2(handler); handler2) {
+    handler2->setDirty(true);
+  }
 }
 
 tresult PLUGIN_API Plugin::getMidiControllerAssignment(int32 busIndex,

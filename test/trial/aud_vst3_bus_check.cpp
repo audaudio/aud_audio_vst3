@@ -14,16 +14,20 @@
 //   aud_vst3_bus_check <bundle> [--class <name>] [--param <id>=<value>]...
 //       [--blocks <n>] [--expect-outputs <n>] [--expect-busy <n>]
 //       [--expect-titles <n>] [--rename <id>] [--state]
+//       [--state-file <file>] [--expect-name <output>=<name>]...
 //
 // --param sets a parameter on both sides before the blocks, --rename sets
 // one to 1 after them and lists the names again, --state saves the state
-// into a second instance and lists its names. Each --expect fails the run
+// into a second instance and lists its names, --state-file loads a saved
+// state into the instance before anything else. Each --expect fails the run
 // when the number differs: the event outputs, the outputs that something
-// left at, the announcements of new titles. The exit code is the number of
-// failures.
+// left at, the announcements of new titles, the name of an event output
+// at the end. The exit code is the number of failures.
 
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -155,6 +159,8 @@ int main(int argc, char** argv) {
   long long expectTitles = -1;
   long long rename = -1;
   bool state = false;
+  std::string stateFile;
+  std::vector<std::pair<int, std::string>> expectNames;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     const char* next = i + 1 < argc ? argv[i + 1] : "";
@@ -165,6 +171,12 @@ int main(int argc, char** argv) {
     else if (arg == "--expect-titles") expectTitles = std::atoll(argv[++i]);
     else if (arg == "--rename") rename = std::atoll(argv[++i]);
     else if (arg == "--state") state = true;
+    else if (arg == "--state-file") stateFile = argv[++i];
+    else if (arg == "--expect-name") {
+      const std::string pair = argv[++i];
+      const size_t eq = pair.find('=');
+      expectNames.emplace_back(std::atoi(pair.substr(0, eq).c_str()), pair.substr(eq + 1));
+    }
     else if (arg == "--param") {
       const std::string pair = argv[++i];
       const size_t eq = pair.find('=');
@@ -201,6 +213,17 @@ int main(int argc, char** argv) {
   Instance instance(*chosen, factory);
   IComponent& component = *instance.component;
   IAudioProcessor& processor = *instance.processor;
+  if (!stateFile.empty()) {
+    std::ifstream file(stateFile, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(file)),
+                            std::istreambuf_iterator<char>());
+    MemoryStream stream;
+    stream.write(const_cast<char*>(bytes.data()), static_cast<int32>(bytes.size()), nullptr);
+    stream.seek(0, IBStream::kIBSeekSet, nullptr);
+    const int before = handler.titles;
+    expect("the state loads", kResultOk, component.setState(&stream));
+    std::printf("announcements of titles inside setState: %d\n", handler.titles - before);
+  }
   const std::vector<std::string> outputs = instance.names(kEvent, kOutput);
   const std::vector<std::string> inputs = instance.names(kEvent, kInput);
   list("event outputs", outputs);
@@ -308,6 +331,18 @@ int main(int argc, char** argv) {
     list("event outputs of a second instance after the state", restored);
     expect("names kept by the state", 1,
            restored == instance.names(kEvent, kOutput) ? 1 : 0);
+  }
+
+  const std::vector<std::string> last = instance.names(kEvent, kOutput);
+  for (const auto& [output, name] : expectNames) {
+    const bool ok = output >= 0 && output < static_cast<int>(last.size()) &&
+                    last[static_cast<size_t>(output)] == name;
+    std::printf("%s name of output %d: expected \"%s\", got \"%s\"\n", ok ? "ok  " : "FAIL",
+                output, name.c_str(),
+                output >= 0 && output < static_cast<int>(last.size())
+                    ? last[static_cast<size_t>(output)].c_str()
+                    : "");
+    if (!ok) ++failures;
   }
 
   data.unprepare();

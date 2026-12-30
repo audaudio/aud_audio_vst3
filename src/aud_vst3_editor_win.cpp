@@ -66,7 +66,7 @@ using namespace Steinberg;
 namespace {
 
 // The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 4;
+constexpr int kProtocolVersion = 5;
 
 // How long a started editor may take to say hello before it is ended and
 // started again.
@@ -585,6 +585,8 @@ class EditorView : public CPluginView,
     const std::optional<int64_t> instance =
         integerIn(json, "instance", 0, std::numeric_limits<uint32_t>::max());
     if (!instance || static_cast<uint32_t>(*instance) != plugin_->instance()) return;
+    // What both platforms handle alike.
+    if (plugin_->editorMessage(this, json)) return;
     if (kind == "graph") {
       plugin_->editorGraph(this, json);
       return;
@@ -680,6 +682,7 @@ class EditorView : public CPluginView,
     welcome.set("presets", welcomePresets(*plugin_));
     welcome.set("preset", number(plugin_->preset()));
     welcome.set("settings", aud::Json::ofString(plugin_->editorSettings()));
+    plugin_->describe(&welcome);
     const aud::Json geometry = place();
     for (const char* key : {"width", "height", "scale"}) {
       const aud::Json* value = geometry.find(key);

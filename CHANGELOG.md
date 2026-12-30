@@ -5,11 +5,12 @@
 ### Added
 
 - Add a test instrument with many MIDI ports
+- Add MIDI outputs that the editor names
 
-test/trial: four variants with 64 named MIDI outputs, two remote inputs and 0 to 64 audio inputs, switches and a log
-A bus check that counts the events of every output, for macOS and Windows
-scripts/trial.js builds, checks, validates and installs them
-validate.js keeps the output of a validator that writes much
+Create the event outputs from midiPorts
+Take portNames from the editor, announce kIoTitlesChanged
+Keep the names in the state; speak shell protocol version 5
+Check names from a state file with the bus check
 
 ## 1.1.2 - 2026-12-27
 

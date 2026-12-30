@@ -71,7 +71,7 @@ using namespace Steinberg;
 namespace {
 
 // The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 4;
+constexpr int kProtocolVersion = 5;
 
 // The prefix of the frames' Mach name for an editor without app group.
 constexpr const char* kDefaultMachPrefix = "io.audaudio";
@@ -840,6 +840,7 @@ void EditorHost::open(uint32_t instance) {
   welcome.set("presets", welcomePresets(*plugin));
   welcome.set("preset", number(plugin->preset()));
   welcome.set("settings", aud::Json::ofString(plugin->editorSettings()));
+  plugin->describe(&welcome);
   const aud::Json place = it->second.view->place();
   for (const char* key : {"width", "height", "scale"}) {
     const aud::Json* value = place.find(key);
@@ -1133,6 +1134,8 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
   if (it == clients_.end()) return;
   Plugin* plugin = it->second.plugin;
   EditorView* view = it->second.view;
+  // What both platforms handle alike.
+  if (plugin->editorMessage(this, json)) return;
   if (kind == "graph") {
     plugin->editorGraph(this, json);
     return;
