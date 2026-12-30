@@ -10,6 +10,12 @@
 - Say what is not run on Windows yet
 - Resolve the current core
 
+## 1.2.2 - 2026-12-30
+
+### Changed
+
+- Update the dependencies
+
 ## 1.2.1 - 2026-12-30
 
 ### Changed
