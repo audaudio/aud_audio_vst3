@@ -57,7 +57,7 @@ packages:
       path: "../aud_audio_plugin"
       relative: true
     source: path
-    version: "1.3.0"
+    version: "1.4.0"
   aud_midi_standard:
     dependency: "direct overridden"
     description:
@@ -135,7 +135,7 @@ packages:
       path: "../dna_audanika"
       relative: true
     source: path
-    version: "0.1.0"
+    version: "0.1.1"
   dna_blog:
     dependency: transitive
     description:

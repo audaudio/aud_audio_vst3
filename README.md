@@ -137,6 +137,14 @@ Future<void> main() async {
   editor lives on without a view. `AudShellTransport` tells it tempo, beat and sample position
   while its view is open; `AudShellMidi` takes such a position (`at`) and may go
   to the DAW only (`hostOnly`).
+- From version 5, with `midiPorts` in `plugin.json`, the plugin has further
+  event outputs behind "MIDI Out", from the start: `AudShellPortNames` names
+  them, the DAW hears of a change once (`kIoTitlesChanged`), the state keeps the
+  names, and `AudShellMidi.port` plays at one of them. With `remoteInput` a
+  second event input, auxiliary, and a second set of hidden controller
+  parameters for it: its notes and controllers reach the editor as
+  `AudShellRemoteMidi`, never the graph. `AudShellMidiStatus` tells what was
+  refused, late or lost. Such an instance reports an infinite tail.
 - Every message names the plugin `instance` it belongs to;
   `AudShellMessage.fromJson` reads what `toJson` writes.
 - `AudShellCodec.encode(message)` frames a message: a 4-byte little-endian
@@ -219,6 +227,14 @@ Future<void> main() async {
   the graph while blocks of 128 frames render in realtime: no late block, notes
   at their frames, the same sound from the saved state, the input. `host.js`
   also plays a state of version 1.0.0 (`test/host/fixtures`).
+- `host.js --ports` (Windows) runs the checks of `test/host/aud_vst3_port_checks.cpp`
+  on the plugin of `test/host/ports`, 64 outputs and a second input, whose
+  editor `test/host/port_editor.dart` names the outputs, plays at them and
+  answers the second input: names, events at their output and frame, the room,
+  the counts, held notes, the state and the way of the second input.
+- `trial.js` builds the test instrument of `test/trial` with many outputs and
+  inputs, and the bus check host; `--check` runs it, `--install` installs it
+  for a look in a DAW (`test/trial/README.md`).
 - The editor (decision plugin-003, variant S; `src/aud_vst3_editor.mm`):
   the Flutter app the configuration names under `editor`, copied into the
   bundle's `Contents/Helpers` by `build-plugin.js --editor <app>`. One

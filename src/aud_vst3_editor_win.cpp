@@ -66,7 +66,7 @@ using namespace Steinberg;
 namespace {
 
 // The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 4;
+constexpr int kProtocolVersion = 5;
 
 // How long a started editor may take to say hello before it is ended and
 // started again.
@@ -585,6 +585,8 @@ class EditorView : public CPluginView,
     const std::optional<int64_t> instance =
         integerIn(json, "instance", 0, std::numeric_limits<uint32_t>::max());
     if (!instance || static_cast<uint32_t>(*instance) != plugin_->instance()) return;
+    // What both platforms handle alike.
+    if (plugin_->editorMessage(this, json)) return;
     if (kind == "graph") {
       plugin_->editorGraph(this, json);
       return;
@@ -601,11 +603,16 @@ class EditorView : public CPluginView,
         midi.push_back(static_cast<uint8_t>(byte.integer()));
       }
       const aud::Json* hostOnly = json.find("hostOnly");
+      // An output from 1 on (version 5); one that is no such number plays nowhere.
+      const std::optional<int64_t> port =
+          integerIn(json, "port", 1, std::numeric_limits<uint32_t>::max());
+      if (json.find("port") != nullptr && !port) return;
       if (!plugin_->editorMidi(
               this, midi,
               integerIn(json, "at", std::numeric_limits<int64_t>::min(),
                         std::numeric_limits<int64_t>::max()),
-              hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean)) {
+              hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean,
+              static_cast<uint32_t>(port.value_or(0)))) {
         logError("The editor's MIDI overflowed");
       }
       // A test that sets AUD_VST3_LOG gets every message the editor played.
@@ -680,6 +687,7 @@ class EditorView : public CPluginView,
     welcome.set("presets", welcomePresets(*plugin_));
     welcome.set("preset", number(plugin_->preset()));
     welcome.set("settings", aud::Json::ofString(plugin_->editorSettings()));
+    plugin_->describe(&welcome);
     const aud::Json geometry = place();
     for (const char* key : {"width", "height", "scale"}) {
       const aud::Json* value = geometry.find(key);
