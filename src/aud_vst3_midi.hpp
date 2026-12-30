@@ -30,20 +30,31 @@ constexpr uint32_t kMidiChannelPressure = 128;
 constexpr uint32_t kMidiPitchBend = 129;
 
 // #############################################################################
-// The first id of the hidden MIDI parameters: channel c, controller n has
-// the id kMidiParamBase + c * kMidiControllers + n. The stable ids of graph
-// parameters are FNV-1a hashes of 31 bits and may, rarely, fall into this
-// range; the plugin then leaves the MIDI parameter out.
+// The first id of the hidden MIDI parameters: channel c, controller n of the
+// event input b (0 or 1) has the id kMidiParamBase + b * kMidiParamsPerBus +
+// c * kMidiControllers + n. The stable ids of graph parameters are FNV-1a
+// hashes of 31 bits and may, rarely, fall into this range; the plugin then
+// leaves the MIDI parameter out.
 constexpr uint32_t kMidiParamBase = 0x7E000000u;
+constexpr uint32_t kMidiParamsPerBus = kMidiChannels * kMidiControllers;
+constexpr uint32_t kMidiParamBuses = 2;
 
 // #############################################################################
-// The id of the hidden parameter of `controller` on `channel`.
-uint32_t midiParamId(uint32_t channel, uint32_t controller);
+// The id of the hidden parameter of `controller` on `channel` of the event
+// input `bus`.
+uint32_t midiParamId(uint32_t channel, uint32_t controller, uint32_t bus = 0);
 
 // #############################################################################
-// Whether `id` is a hidden MIDI parameter; then `channel` and `controller`
-// name it.
-bool midiParamOf(uint32_t id, uint32_t* channel, uint32_t* controller);
+// Whether `id` is a hidden MIDI parameter; then `channel`, `controller` and
+// `bus` name it.
+bool midiParamOf(uint32_t id, uint32_t* channel, uint32_t* controller,
+                 uint32_t* bus = nullptr);
+
+// #############################################################################
+// The MIDI 1.0 bytes of a hidden MIDI parameter's value, as
+// midiParamEvent() makes its event; the number of bytes.
+uint8_t midiParamBytes(uint32_t channel, uint32_t controller, double normalized,
+                       uint8_t bytes[3]);
 
 // #############################################################################
 // The event of a hidden MIDI parameter's value: a control change, channel

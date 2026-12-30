@@ -195,6 +195,18 @@ function sdkSources() {
     .map((file) => path.join(sdkDir, file));
 }
 
+// The hosting part of the validator's sources: what loads a module, without
+// the test suite and the validator itself. The test hosts are built from it.
+function hostSources() {
+  return readList(path.join(sdkDir, 'VALIDATOR_SOURCES.txt'))
+    .filter(forPlatform)
+    .filter(
+      (file) =>
+        !/testsuite\/|hosting\/test\/|samples\/|utility\/testing\.cpp$|main\/moduleinit\.cpp$/.test(file),
+    )
+    .map((file) => path.join(sdkDir, file));
+}
+
 // The flags every object shares: those of aud_audio_plugin for the target
 // (coreFlags), the SDK's, and the includes of the SDK and the shell. The
 // log of the shared core is the plugin's: AUD_VST3_LOG names its file in a
@@ -509,6 +521,7 @@ module.exports = {
   packageSrcOf,
   forPlatform,
   sdkSources,
+  hostSources,
   hashOf,
   compilerOf,
   baseFlags,
