@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2026-12-30
 
 ### Added
 
@@ -15,9 +15,6 @@
 - Describe MIDI outputs, the second input and their checks
 - Share the host sources and use example identifiers
 - Share the test instance and split the port checks
-
-aud_vst3_test_instance.hpp holds Handler, Instance and the choice of the class for both test hosts
-runPortChecks runs one function per check group
 
 ## 1.1.2 - 2026-12-27
 
@@ -86,7 +83,6 @@ runPortChecks runs one function per check group
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.4.0 - 2026-10-26
 
@@ -214,7 +210,6 @@ runPortChecks runs one function per check group
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
-
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -263,7 +258,6 @@ runPortChecks runs one function per check group
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
-
 
 ## 0.0.2 - 2026-10-08
 
