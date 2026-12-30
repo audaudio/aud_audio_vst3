@@ -46,28 +46,28 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      resolved-ref: "25485115ae8837cb13c6ebea26e97d116df21dd5"
+      resolved-ref: b799e24fed5946f7852036cba94a669ecdb23f9f
       tag-pattern: "{{version}}"
       url: "git@github.com:audaudio/aud_audio_graph.git"
     source: git
-    version: "1.5.0"
+    version: "1.7.0"
   aud_audio_plugin:
     dependency: "direct main"
     description:
       path: "."
-      resolved-ref: "710f41c6ecb6dd5fe58b78ce5138d86764ab3cb5"
+      resolved-ref: "3069a51aa5e3c656d6299224aa8fe35628406a9d"
       tag-pattern: "{{version}}"
       url: "git@github.com:audaudio/aud_audio_plugin.git"
     source: git
-    version: "1.4.1"
+    version: "1.5.0"
   aud_midi_standard:
     dependency: transitive
     description:
       name: aud_midi_standard
-      sha256: "3acf96a50ebab57d67d0b71d1432f2ea288f6295223b94431ad45f61da1e1b7f"
+      sha256: "1452ebbe0748eaa073552907c9024eca676c238b599596cb226857f9f857b7a7"
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.1"
+    version: "1.0.0"
   boolean_selector:
     dependency: transitive
     description:
