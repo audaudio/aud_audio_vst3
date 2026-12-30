@@ -34,7 +34,7 @@ const {
   windows,
   targetFlags,
   sdkFlags,
-  forPlatform,
+  hostSources,
   run,
   hashOf,
   compileAll,
@@ -140,22 +140,6 @@ async function graphPlugin() {
   return build(parseArgs(['--config', config, '--out', out, '--editor', app]));
 }
 
-// The hosting part of the validator's sources for Windows: what loads a
-// module, without the test suite and the validator itself.
-function windowsHostSources() {
-  return fs
-    .readFileSync(path.join(sdkDir, 'VALIDATOR_SOURCES.txt'), 'utf8')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .filter(forPlatform)
-    .filter(
-      (file) =>
-        !/testsuite\/|hosting\/test\/|samples\/|utility\/testing\.cpp$|main\/moduleinit\.cpp$/.test(file),
-    )
-    .map((file) => path.join(sdkDir, file));
-}
-
 async function buildWindowsHost() {
   const flags = [
     ...targetFlags,
@@ -172,7 +156,7 @@ async function buildWindowsHost() {
   const headers = headersHash([sdkDir, hostDir]);
   const objDir = path.join(buildDir, 'host-win');
   const objects = [
-    ...(await compileAll('clang++', flags, windowsHostSources(), path.join(objDir, 'sdk'), headers)),
+    ...(await compileAll('clang++', flags, hostSources(), path.join(objDir, 'sdk'), headers)),
     ...(await compileAll(
       'clang++',
       flags,

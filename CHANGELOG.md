@@ -13,8 +13,10 @@
 - Send editor MIDI to the output it names
 - Check MIDI ports end to end with a test editor
 - Describe MIDI outputs, the second input and their checks
+- Share the host sources and use example identifiers
 
-README and a blog post
+hostSources() of build-plugin.js builds both test hosts
+The test instrument and the ports plugin use example identifiers
 
 ## 1.1.2 - 2026-12-27
 

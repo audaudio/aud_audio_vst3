@@ -2,7 +2,7 @@
   "schema": 1,
   "name": "Aud Ports",
   "vendor": "audaudio",
-  "url": "https://github.com/audaudio/aud_audio_vst3",
+  "url": "https://example.com",
   "version": "0.2.0",
   "bundleId": "com.example.audAudioVst3Ports",
   "classId": "41554433504F52545300000000000001",

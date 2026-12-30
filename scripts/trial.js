@@ -35,8 +35,8 @@ const {
   targetFlags,
   sdkFlags,
   run,
-  forPlatform,
   sdkSources,
+  hostSources,
   headersHash,
   compileAll,
 } = require('./build-plugin.js');
@@ -68,19 +68,6 @@ const flags = [
   '-I',
   sdkDir,
 ];
-
-// The hosting part of the validator's sources: what loads a module, without
-// the test suite and the validator itself.
-function hostSources() {
-  return fs
-    .readFileSync(path.join(sdkDir, 'VALIDATOR_SOURCES.txt'), 'utf8')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .filter(forPlatform)
-    .filter((file) => !/testsuite\/|hosting\/test\/|samples\/|utility\/testing\.cpp$|main\/moduleinit\.cpp$/.test(file))
-    .map((file) => path.join(sdkDir, file));
-}
 
 async function buildBundle(headers) {
   const objects = [
@@ -136,7 +123,7 @@ async function buildBundle(headers) {
   <key>CFBundleExecutable</key>
   <string>AudPortTrial</string>
   <key>CFBundleIdentifier</key>
-  <string>com.audanika.aud-port-trial</string>
+  <string>com.example.audPortTrial</string>
   <key>CFBundlePackageType</key>
   <string>BNDL</string>
   <key>CFBundleShortVersionString</key>
