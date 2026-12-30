@@ -48,7 +48,7 @@ packages:
       path: "../aud_audio_graph"
       relative: true
     source: path
-    version: "1.5.0"
+    version: "1.6.1"
   aud_audio_plugin:
     dependency: "direct main"
     description:
