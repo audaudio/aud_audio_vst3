@@ -87,6 +87,11 @@ bundle, without `Info.plist`, `PkgInfo` and `Helpers`:
   // On Windows the editor's executable as a location like those of
   // `content`, e.g. "containing-folder:example.exe".
   "editor": "Example Editor.app",
+  // The event outputs behind "MIDI Out", and the name of a second event input
+  // for the editor (doc/plugin-config.md of aud_audio_plugin). A DAW lists each
+  // output as the input of a track.
+  "midiPorts": 64,
+  "remoteInput": "Example Remote",
   // The app group the sandboxed editor is signed with: the plugin names
   // the Mach port of the editor's frames with it as prefix, the only names
   // a sandboxed process may look up.

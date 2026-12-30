@@ -13,6 +13,9 @@
 //   node scripts/host.js                       the example plugin, built first
 //   node scripts/host.js --graph                the plugin of test/host/graph,
 //     whose editor changes the graph while blocks render
+//   node scripts/host.js --ports                the plugin of test/host/ports,
+//     whose editor names and plays its MIDI outputs and answers its second MIDI
+//     input; on macOS and Windows
 //   node scripts/host.js <bundle.vst3> [--wav <dir>] [--presets n]
 //     [--realtime-seconds s] [--editor s [--snapshot <png>] [--click x,y]]
 
@@ -100,64 +103,90 @@ async function buildHostProgram(name, files, frameworks = []) {
       binary,
       ...objects,
       ...(windows
-        ? ['-fuse-ld=lld', '-lole32', '-lshell32', '-luser32']
+        ? ['-fuse-ld=lld', '-lole32', '-lshell32', '-luser32', '-lwinmm']
         : ['Cocoa', ...frameworks].flatMap((framework) => ['-framework', framework])),
     ]);
   }
   return binary;
 }
 
+// The test host of the platform, with the checks both share.
 function buildHost() {
+  const files = ['aud_vst3_port_checks.cpp', windows ? 'aud_vst3_host_win.cpp' : 'aud_vst3_host.mm'];
   return buildHostProgram(
     'aud_vst3_host',
-    [path.join(root, 'test', 'host', 'aud_vst3_host.mm')],
+    files.map((file) => path.join(root, 'test', 'host', file)),
     ['IOSurface', 'QuartzCore', 'ImageIO'],
   );
 }
 
-// The plugin of test/host/graph with its editor, which Dart compiles into an app
-// without a window; returns the bundle.
-async function graphPlugin() {
-  const out = path.join(buildDir, 'graph');
-  const app = path.join(out, 'GraphEditor.app');
+// The plugin of test/host/<name> with its editor, which Dart compiles from
+// `source` into a program without a window; returns the bundle. On macOS the
+// editor is the app plugin.json names, inside the bundle; on Windows a program
+// next to it, where plugin.json leads then.
+async function editorPlugin(name, source) {
+  const out = path.join(buildDir, name);
+  let config = path.join(root, 'test', 'host', name, 'plugin.json');
+  const settings = JSON.parse(fs.readFileSync(config, 'utf8'));
+  const editor = path.basename(settings.editor, '.app');
+  fs.mkdirSync(out, { recursive: true });
+  if (windows) {
+    const executable = path.join(out, `${editor}.exe`);
+    run('dart', ['compile', 'exe', source, '-o', executable]);
+    const folder = path.join(out, 'plugin');
+    fs.cpSync(path.dirname(config), folder, { recursive: true });
+    config = path.join(folder, 'plugin.json');
+    const editorOf = { ...settings, editor: `containing-folder:${editor}.exe` };
+    fs.writeFileSync(config, JSON.stringify(editorOf, null, 2));
+    return build(parseArgs(['--config', config, '--out', out]));
+  }
+  const app = path.join(out, `${editor}.app`);
   const contents = path.join(app, 'Contents');
   fs.rmSync(app, { recursive: true, force: true });
   fs.mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
-  run('dart', [
-    'compile',
-    'exe',
-    path.join(root, 'test', 'host', 'graph_editor.dart'),
-    '-o',
-    path.join(contents, 'MacOS', 'GraphEditor'),
-  ]);
+  run('dart', ['compile', 'exe', source, '-o', path.join(contents, 'MacOS', editor)]);
   fs.writeFileSync(
     path.join(contents, 'Info.plist'),
     `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>GraphEditor</string>
-<key>CFBundleIdentifier</key><string>com.example.audAudioVst3GraphEditor</string>
+<key>CFBundleExecutable</key><string>${editor}</string>
+<key>CFBundleIdentifier</key><string>com.example.audAudioVst3${editor}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 `,
   );
   run('codesign', ['--force', '--sign', '-', app]);
-  const config = path.join(root, 'test', 'host', 'graph', 'plugin.json');
   return build(parseArgs(['--config', config, '--out', out, '--editor', app]));
 }
 
+// The checks with an editor of their own: their plugin and its editor.
+const editorChecks = {
+  '--graph': { name: 'graph', source: 'graph_editor.dart' },
+  '--ports': { name: 'ports', source: 'port_editor.dart' },
+};
+
 async function main() {
   let args = process.argv.slice(2);
-  if (args[0] === '--graph') {
-    const log = path.join(buildDir, 'graph', 'editor.log');
-    const bundle = await graphPlugin();
+  const checks = editorChecks[args[0]];
+  if (checks) {
+    if (windows && args[0] !== '--ports') {
+      throw new Error(`${args[0]} runs on macOS only`);
+    }
+    const log = path.join(buildDir, checks.name, 'editor.log');
+    const source = path.join(root, 'test', 'host', checks.source);
+    const bundle = await editorPlugin(checks.name, source);
     fs.rmSync(log, { force: true });
-    const result = spawnSync(await buildHost(), [bundle, '--graph', log], {
+    const result = spawnSync(await buildHost(), [bundle, args[0], log], {
       stdio: 'inherit',
       env: { ...process.env, AUD_VST3_LOG: log },
     });
-    if (result.status !== 0 && fs.existsSync(log)) console.log(fs.readFileSync(log, 'utf8'));
+    if (result.status !== 0 && fs.existsSync(log)) {
+      // The end tells what went wrong; the checks print a lot.
+      console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-60).join('\n'));
+    }
     process.exit(result.status ?? 1);
   }
+  if (windows) throw new Error('On Windows the host runs --ports only');
   if (args.length === 0 || args[0].startsWith('--')) {
     const bundle = await build(parseArgs([]));
     args = [bundle, '--fixtures', path.join(root, 'test', 'host', 'fixtures'), ...args];

@@ -59,6 +59,7 @@
 #include "aud_vst3_bundle.hpp"
 #include "aud_vst3_objc.hpp"
 #include "aud_vst3_plugin.hpp"
+#include "aud_vst3_protocol.hpp"
 #include "aud_vst3_socket.hpp"
 #include "aud_vst3_surfaces.hpp"
 
@@ -69,9 +70,6 @@ namespace aud_vst3 {
 using namespace Steinberg;
 
 namespace {
-
-// The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 4;
 
 // The prefix of the frames' Mach name for an editor without app group.
 constexpr const char* kDefaultMachPrefix = "io.audaudio";
@@ -97,9 +95,6 @@ constexpr double kWarmSeconds = 10;
 // reaches a view as a window notification.
 constexpr double kVisibilityPeriod = 0.1;
 
-// The most MIDI bytes one message of the editor may carry.
-constexpr size_t kMaxMidiBytes = 4096;
-
 // The background of the view until the editor's first frame.
 constexpr double kBackground[3] = {0.11, 0.12, 0.14};
 
@@ -114,25 +109,6 @@ std::string randomToken() {
   std::snprintf(token, sizeof(token), "%08x%08x%08x%08x", arc4random(),
                 arc4random(), arc4random(), arc4random());
   return token;
-}
-
-aud::Json number(double value) { return aud::Json::ofNumber(value); }
-
-// The member `key` of `json` if it is an integer from `min` to `max`. The
-// editor is another process: none of its numbers is cast unchecked.
-std::optional<int64_t> integerIn(const aud::Json& json, const char* key,
-                                 int64_t min, int64_t max) {
-  const aud::Json* value = json.find(key);
-  if (value == nullptr || !value->isInteger()) return std::nullopt;
-  const int64_t integer = value->integer();
-  if (integer < min || integer > max) return std::nullopt;
-  return integer;
-}
-
-aud::Json message(const char* type) {
-  aud::Json json = aud::Json::ofObject();
-  json.set("type", aud::Json::ofString(type));
-  return json;
 }
 
 NSCursor* cursorOf(const std::string& kind) {
@@ -156,46 +132,6 @@ std::string editorExecutable(const std::string& name) {
     NSString* executable = bundle.executablePath;
     return executable != nil ? std::string(executable.UTF8String) : std::string();
   }
-}
-
-// The parameters the DAW sees, as the welcome lists them: one AudShellParam
-// with the current value each.
-aud::Json welcomeParams(Plugin& plugin) {
-  aud::Json params = aud::Json::ofArray();
-  Engine* engine = plugin.engine();
-  if (engine == nullptr) return params;
-  for (const ShellParam& shellParam : plugin.settings().params) {
-    const EngineParam* p = engine->param(shellParam.id);
-    const ParamMapping* m = plugin.mapping(shellParam.id);
-    if (p == nullptr || m == nullptr) continue;
-    aud::Json param = aud::Json::ofObject();
-    param.set("id", number(p->id));
-    param.set("nodeId", aud::Json::ofString(p->nodeId));
-    param.set("paramId", aud::Json::ofString(p->paramId));
-    param.set("node", number(p->node));
-    param.set("index", number(p->index));
-    param.set("name", aud::Json::ofString(shellParam.name));
-    param.set("unit", aud::Json::ofString(p->unit));
-    param.set("min", number(p->min));
-    param.set("max", number(p->max));
-    param.set("default", number(p->defaultValue));
-    param.set("value", number(m->toPlain(plugin.normalized(p->id))));
-    param.set("logarithmic", aud::Json::ofBool(m->logarithmic));
-    param.set("steps", number(m->steps));
-    params.push(std::move(param));
-  }
-  return params;
-}
-
-aud::Json welcomePresets(const Plugin& plugin) {
-  aud::Json presets = aud::Json::ofArray();
-  for (const ShellPreset& preset : plugin.settings().presets) {
-    aud::Json entry = aud::Json::ofObject();
-    entry.set("id", aud::Json::ofString(preset.id));
-    entry.set("name", aud::Json::ofString(preset.name));
-    presets.push(std::move(entry));
-  }
-  return presets;
 }
 
 }  // namespace
@@ -298,7 +234,8 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
   void checkVisibility();
 
   std::map<uint32_t, Client> clients_;
-  std::unique_ptr<SocketServer> server_;
+  // Shared with what sends at once (sendAtOnceTo).
+  std::shared_ptr<SocketServer> server_;
   std::unique_ptr<SurfaceChannel> surfaces_;
   std::string token_;
   pid_t pid_ = 0;
@@ -833,13 +770,7 @@ void EditorHost::open(uint32_t instance) {
   const auto it = clients_.find(instance);
   if (it == clients_.end() || it->second.view == nullptr) return;
   Plugin* plugin = it->second.plugin;
-  aud::Json welcome = message("welcome");
-  welcome.set("name", aud::Json::ofString(plugin->settings().name));
-  welcome.set("version", number(kProtocolVersion));
-  welcome.set("params", welcomeParams(*plugin));
-  welcome.set("presets", welcomePresets(*plugin));
-  welcome.set("preset", number(plugin->preset()));
-  welcome.set("settings", aud::Json::ofString(plugin->editorSettings()));
+  aud::Json welcome = welcomeOf(*plugin);
   const aud::Json place = it->second.view->place();
   for (const char* key : {"width", "height", "scale"}) {
     const aud::Json* value = place.find(key);
@@ -849,9 +780,12 @@ void EditorHost::open(uint32_t instance) {
   send(instance, place);
   send(instance, message("show"));
   std::weak_ptr<EditorHost> weak = shared_from_this();
-  plugin->connectEditor(this, version_, [weak, instance](aud::Json json, bool droppable) {
-    if (auto self = weak.lock()) self->send(instance, std::move(json), droppable);
-  });
+  plugin->connectEditor(
+      this, version_,
+      [weak, instance](aud::Json json, bool droppable) {
+        if (auto self = weak.lock()) self->send(instance, std::move(json), droppable);
+      },
+      sendAtOnceTo(server_, instance));
 }
 
 void EditorHost::startTimer() {
@@ -881,7 +815,7 @@ void EditorHost::ensureProcess(Plugin* plugin) {
   if (pid_ > 0) return;
   std::weak_ptr<EditorHost> weak = shared_from_this();
   if (server_ == nullptr) {
-    server_ = std::make_unique<SocketServer>(
+    server_ = std::make_shared<SocketServer>(
         [weak](const aud::Json& json, uint64_t connection) {
           aud::Json copy = json;
           dispatch_async(dispatch_get_main_queue(), ^{
@@ -1133,41 +1067,7 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
   if (it == clients_.end()) return;
   Plugin* plugin = it->second.plugin;
   EditorView* view = it->second.view;
-  if (kind == "graph") {
-    plugin->editorGraph(this, json);
-    return;
-  }
-  if (kind == "midi") {
-    const aud::Json* bytes = json.find("bytes");
-    if (bytes == nullptr || !bytes->isArray() ||
-        bytes->array.size() > kMaxMidiBytes) {
-      return;
-    }
-    std::vector<uint8_t> midi;
-    midi.reserve(bytes->array.size());
-    for (const aud::Json& byte : bytes->array) {
-      if (!byte.isInteger() || byte.integer() < 0 || byte.integer() > 255) return;
-      midi.push_back(static_cast<uint8_t>(byte.integer()));
-    }
-    const aud::Json* hostOnly = json.find("hostOnly");
-    if (!plugin->editorMidi(
-            this, midi,
-            integerIn(json, "at", std::numeric_limits<int64_t>::min(),
-                      std::numeric_limits<int64_t>::max()),
-            hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean)) {
-      logError("The editor's MIDI overflowed");
-    }
-    return;
-  }
-  if (kind == "settings") {
-    // The settings of the instance, kept with the project (ticket 38).
-    const aud::Json* settings = json.find("settings");
-    if (settings != nullptr && settings->isString() &&
-        !plugin->setEditorSettings(settings->string)) {
-      logError("The editor's settings are too long");
-    }
-    return;
-  }
+  if (plugin->editorMessage(this, json)) return;
   if (kind == "selectPreset") {
     const std::optional<int64_t> index = integerIn(
         json, "index", 0, static_cast<int64_t>(plugin->settings().presets.size()) - 1);

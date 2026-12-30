@@ -16,6 +16,9 @@
 // - a state saved by one instance reads back the same from a second one
 // - rendered in realtime mode at 128 frames, the longest block stays
 //   within the block's time
+// - with --ports the MIDI outputs and the second MIDI input of the plugin of
+//   test/host/ports (aud_vst3_port_checks.hpp), with --graph the graph an editor
+//   changes
 //
 // Every preset's sound can go to WAV files (--wav <dir>), 32-bit float, to
 // listen to or to compare with the app. One JSON line per check goes to
@@ -81,6 +84,8 @@
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/module.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
+
+#include "aud_vst3_port_checks.hpp"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -664,7 +669,7 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
 
   const std::string welcome = editorLine(log, "welcome");
   report("graphEditor",
-         numberIn(welcome, "version") == 4 && !editorLine(log, "done").empty() &&
+         numberIn(welcome, "version") == 5 && !editorLine(log, "done").empty() &&
              editorLine(log, "error").empty() && editorLine(log, "failed").empty(),
          "\"failed\":\"" + std::string(editorLine(log, "failed").empty() ? "" : "see log") + "\"");
   report("graphAdopted", numberIn(editorLine(log, "adopted"), "ms") > 0 && late == 0,
@@ -851,6 +856,47 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
   }
   report("input", isAux && peakOf(silent, silent, 0, silent.size()) == 0 && furthest < 1e-6,
          "\"furthest\":" + std::to_string(furthest));
+}
+
+// The plugin of test/host/ports with its editor: the MIDI outputs and the second
+// MIDI input (aud_vst3_port_checks.hpp). `log` is the file AUD_VST3_LOG names.
+void runPortChecks(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
+                   FUnknown* host, const std::string& log) {
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp finishLaunching];
+  NSWindow* window = nil;
+  IPlugView* shown = nullptr;
+  PortHost checks;
+  checks.factory = &factory;
+  checks.cid = cid;
+  checks.host = host;
+  checks.log = log;
+  checks.attach = [&](IPlugView* view) {
+    ViewRect size{};
+    view->getSize(&size);
+    window = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(0, 0, size.getWidth(), size.getHeight())
+                  styleMask:NSWindowStyleMaskTitled
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    window.releasedWhenClosed = NO;
+    shown = view;
+    return view->attached((__bridge void*)window.contentView, kPlatformTypeNSView) ==
+           kResultTrue;
+  };
+  checks.detach = [&] {
+    if (shown != nullptr) shown->removed();
+    shown = nullptr;
+    [window close];
+    window = nil;
+  };
+  checks.pump = [](double seconds) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+  };
+  checks.becomeRealtime = becomeRealtime;
+  checks.report = report;
+  checkPorts(checks);
 }
 
 // The frame the plugin's view shows: the IOSurface its layer holds, nil
@@ -1298,6 +1344,7 @@ int main(int argc, char** argv) {
   std::string fixtures;
   std::string newFixtures;
   std::string graphLog;
+  std::string portsLog;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--wav" && i + 1 < argc) wavDir = argv[++i];
@@ -1317,6 +1364,7 @@ int main(int argc, char** argv) {
     else if (arg == "--loopback") loopback = true;
     else if (arg == "--fixtures" && i + 1 < argc) fixtures = argv[++i];
     else if (arg == "--graph" && i + 1 < argc) graphLog = argv[++i];
+    else if (arg == "--ports" && i + 1 < argc) portsLog = argv[++i];
     else if (arg == "--write-fixtures" && i + 1 < argc) newFixtures = argv[++i];
     else if (arg == "--click" && i + 1 < argc) {
       click = std::sscanf(argv[++i], "%lf,%lf", &clickX, &clickY) == 2;
@@ -1347,6 +1395,10 @@ int main(int argc, char** argv) {
   }
   IPtr<HostApplication> hostApplication = owned(new HostApplication());
   FUnknown* host = static_cast<IHostApplication*>(hostApplication.get());
+  if (!portsLog.empty()) {
+    runPortChecks(factory, cid, host, portsLog);
+    return failures == 0 ? 0 : 1;
+  }
   const double loadStart = nowSeconds();
   Instance a(factory, cid, host);
   report("load", a.valid(),

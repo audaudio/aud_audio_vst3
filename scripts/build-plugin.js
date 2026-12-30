@@ -112,6 +112,7 @@ const shellSources = [
   'src/aud_vst3_midi.cpp',
   'src/aud_vst3_param.cpp',
   'src/aud_vst3_plugin.cpp',
+  'src/aud_vst3_protocol.cpp',
   'src/aud_vst3_socket.cpp',
   'src/aud_vst3_ui_thread.cpp',
   ...(windows

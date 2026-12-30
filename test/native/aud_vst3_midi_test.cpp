@@ -34,15 +34,24 @@ Midi midiOf(const AudEvent& event) {
 
 int main() {
   group("parameter ids", [] {
-    test("cover 16 channels of 130 controllers", [] {
+    test("cover 16 channels of 130 controllers for each input", [] {
       expectEqual(midiParamId(0, 0), kMidiParamBase);
       expectEqual(midiParamId(15, 129), kMidiParamBase + 16 * 130 - 1);
-      uint32_t channel = 99, controller = 99;
-      expectEqual(midiParamOf(midiParamId(3, 74), &channel, &controller), true);
+      expectEqual(midiParamId(0, 0, kRemoteInput), kMidiParamBase + 16 * 130);
+      uint32_t bus = 99, channel = 99, controller = 99;
+      expectEqual(midiParamOf(midiParamId(3, 74), &bus, &channel, &controller), true);
+      expectEqual(bus, kGraphInput);
       expectEqual(channel, 3u);
       expectEqual(controller, 74u);
-      expectEqual(midiParamOf(kMidiParamBase - 1, &channel, &controller), false);
-      expectEqual(midiParamOf(kMidiParamBase + 16 * 130, nullptr, nullptr), false);
+      expectEqual(midiParamOf(midiParamId(15, 129, kRemoteInput), &bus, &channel,
+                              &controller),
+                  true);
+      expectEqual(bus, kRemoteInput);
+      expectEqual(channel, 15u);
+      expectEqual(controller, 129u);
+      expectEqual(midiParamOf(kMidiParamBase - 1, &bus, &channel, &controller), false);
+      expectEqual(midiParamOf(kMidiParamBase + 2 * 16 * 130, nullptr, nullptr, nullptr),
+                  false);
     });
   });
 

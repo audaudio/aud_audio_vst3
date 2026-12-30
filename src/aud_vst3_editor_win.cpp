@@ -56,6 +56,7 @@
 #include "public.sdk/source/common/pluginview.h"
 
 #include "aud_vst3_bundle.hpp"
+#include "aud_vst3_protocol.hpp"
 #include "aud_vst3_socket.hpp"
 #include "aud_vst3_ui_thread.hpp"
 
@@ -64,9 +65,6 @@ namespace aud_vst3 {
 using namespace Steinberg;
 
 namespace {
-
-// The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 4;
 
 // How long a started editor may take to say hello before it is ended and
 // started again.
@@ -84,9 +82,6 @@ constexpr int64_t kRestartIntervalNs = 2'000'000'000;
 
 // How often the view looks after its editor.
 constexpr UINT kTickMs = 100;
-
-// The most MIDI bytes one message of the editor may carry.
-constexpr size_t kMaxMidiBytes = 4096;
 
 // The background of the view until the editor draws.
 constexpr COLORREF kBackground = RGB(28, 31, 36);
@@ -146,65 +141,6 @@ std::wstring quoted(const std::wstring& arg) {
   }
   result.append(backslashes * 2, L'\\');
   return result + L"\"";
-}
-
-aud::Json number(double value) { return aud::Json::ofNumber(value); }
-
-// The member `key` of `json` if it is an integer from `min` to `max`. The
-// editor is another process: none of its numbers is cast unchecked.
-std::optional<int64_t> integerIn(const aud::Json& json, const char* key,
-                                 int64_t min, int64_t max) {
-  const aud::Json* value = json.find(key);
-  if (value == nullptr || !value->isInteger()) return std::nullopt;
-  const int64_t integer = value->integer();
-  if (integer < min || integer > max) return std::nullopt;
-  return integer;
-}
-
-aud::Json message(const char* type) {
-  aud::Json json = aud::Json::ofObject();
-  json.set("type", aud::Json::ofString(type));
-  return json;
-}
-
-// The parameters the DAW sees, as the welcome lists them: one AudShellParam
-// with the current value each.
-aud::Json welcomeParams(Plugin& plugin) {
-  aud::Json params = aud::Json::ofArray();
-  Engine* engine = plugin.engine();
-  if (engine == nullptr) return params;
-  for (const ShellParam& shellParam : plugin.settings().params) {
-    const EngineParam* p = engine->param(shellParam.id);
-    const ParamMapping* m = plugin.mapping(shellParam.id);
-    if (p == nullptr || m == nullptr) continue;
-    aud::Json param = aud::Json::ofObject();
-    param.set("id", number(p->id));
-    param.set("nodeId", aud::Json::ofString(p->nodeId));
-    param.set("paramId", aud::Json::ofString(p->paramId));
-    param.set("node", number(p->node));
-    param.set("index", number(p->index));
-    param.set("name", aud::Json::ofString(shellParam.name));
-    param.set("unit", aud::Json::ofString(p->unit));
-    param.set("min", number(p->min));
-    param.set("max", number(p->max));
-    param.set("default", number(p->defaultValue));
-    param.set("value", number(m->toPlain(plugin.normalized(p->id))));
-    param.set("logarithmic", aud::Json::ofBool(m->logarithmic));
-    param.set("steps", number(m->steps));
-    params.push(std::move(param));
-  }
-  return params;
-}
-
-aud::Json welcomePresets(const Plugin& plugin) {
-  aud::Json presets = aud::Json::ofArray();
-  for (const ShellPreset& preset : plugin.settings().presets) {
-    aud::Json entry = aud::Json::ofObject();
-    entry.set("id", aud::Json::ofString(preset.id));
-    entry.set("name", aud::Json::ofString(preset.name));
-    presets.push(std::move(entry));
-  }
-  return presets;
 }
 
 // The module that holds this code: the plugin's DLL.
@@ -471,7 +407,7 @@ class EditorView : public CPluginView,
           received);
       if (!posted) delete received;
     };
-    server_ = std::make_unique<SocketServer>(
+    server_ = std::make_shared<SocketServer>(
         [post](const aud::Json& json, uint64_t connection) { post(json, connection, false); },
         [post](bool connected, uint64_t connection) {
           if (!connected) post(aud::Json(), connection, true);
@@ -585,50 +521,7 @@ class EditorView : public CPluginView,
     const std::optional<int64_t> instance =
         integerIn(json, "instance", 0, std::numeric_limits<uint32_t>::max());
     if (!instance || static_cast<uint32_t>(*instance) != plugin_->instance()) return;
-    if (kind == "graph") {
-      plugin_->editorGraph(this, json);
-      return;
-    }
-    if (kind == "midi") {
-      const aud::Json* bytes = json.find("bytes");
-      if (bytes == nullptr || !bytes->isArray() || bytes->array.size() > kMaxMidiBytes) {
-        return;
-      }
-      std::vector<uint8_t> midi;
-      midi.reserve(bytes->array.size());
-      for (const aud::Json& byte : bytes->array) {
-        if (!byte.isInteger() || byte.integer() < 0 || byte.integer() > 255) return;
-        midi.push_back(static_cast<uint8_t>(byte.integer()));
-      }
-      const aud::Json* hostOnly = json.find("hostOnly");
-      if (!plugin_->editorMidi(
-              this, midi,
-              integerIn(json, "at", std::numeric_limits<int64_t>::min(),
-                        std::numeric_limits<int64_t>::max()),
-              hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean)) {
-        logError("The editor's MIDI overflowed");
-      }
-      // A test that sets AUD_VST3_LOG gets every message the editor played.
-      if (!logFile().empty()) {
-        std::string text = "Instance " + std::to_string(plugin_->instance()) + " MIDI";
-        char hex[4];
-        for (const uint8_t byte : midi) {
-          std::snprintf(hex, sizeof(hex), " %02x", byte);
-          text += hex;
-        }
-        logInfo(text);
-      }
-      return;
-    }
-    if (kind == "settings") {
-      // The settings of the instance, kept with the project (ticket 38).
-      const aud::Json* settings = json.find("settings");
-      if (settings != nullptr && settings->isString() &&
-          !plugin_->setEditorSettings(settings->string)) {
-        logError("The editor's settings are too long");
-      }
-      return;
-    }
+    if (plugin_->editorMessage(this, json)) return;
     if (kind == "selectPreset") {
       const std::optional<int64_t> index = integerIn(
           json, "index", 0, static_cast<int64_t>(plugin_->settings().presets.size()) - 1);
@@ -673,13 +566,7 @@ class EditorView : public CPluginView,
   // Sends the welcome, which makes the editor show the instance, then the
   // place.
   void open() {
-    aud::Json welcome = message("welcome");
-    welcome.set("name", aud::Json::ofString(plugin_->settings().name));
-    welcome.set("version", number(kProtocolVersion));
-    welcome.set("params", welcomeParams(*plugin_));
-    welcome.set("presets", welcomePresets(*plugin_));
-    welcome.set("preset", number(plugin_->preset()));
-    welcome.set("settings", aud::Json::ofString(plugin_->editorSettings()));
+    aud::Json welcome = welcomeOf(*plugin_);
     const aud::Json geometry = place();
     for (const char* key : {"width", "height", "scale"}) {
       const aud::Json* value = geometry.find(key);
@@ -689,9 +576,10 @@ class EditorView : public CPluginView,
     send(geometry);
     send(message("show"));
     // disconnectEditor() ends the calls before the view goes.
-    plugin_->connectEditor(this, version_, [this](aud::Json json, bool droppable) {
-      send(std::move(json), droppable);
-    });
+    plugin_->connectEditor(
+        this, version_,
+        [this](aud::Json json, bool droppable) { send(std::move(json), droppable); },
+        sendAtOnceTo(server_, plugin_->instance()));
   }
 
   // [UI thread] The editor's connection ended: it quit or crashed, or was
@@ -768,7 +656,8 @@ class EditorView : public CPluginView,
   Plugin* plugin_;
   HWND window_ = nullptr;
   double scale_ = systemScale();
-  std::unique_ptr<SocketServer> server_;
+  // Shared with what sends at once (sendAtOnceTo).
+  std::shared_ptr<SocketServer> server_;
   std::shared_ptr<bool> alive_;
   std::string token_;
   uint64_t connection_ = 0;

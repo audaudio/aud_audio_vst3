@@ -5,10 +5,7 @@
 ### Added
 
 - Add a trial plugin for MIDI ports in a DAW
-
-64 named MIDI outputs, two further MIDI inputs, up to 64 audio inputs, a log of what the DAW asks
-A check of the MIDI buses of a plugin without a DAW, for macOS and Windows
-Let the validator print more than a megabyte
+- Add named MIDI outputs and a second MIDI input
 
 ## 1.1.2 - 2026-12-27
 

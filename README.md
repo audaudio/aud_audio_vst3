@@ -137,6 +137,10 @@ Future<void> main() async {
   editor lives on without a view. `AudShellTransport` tells it tempo, beat and sample position
   while its view is open; `AudShellMidi` takes such a position (`at`) and may go
   to the DAW only (`hostOnly`).
+- The MIDI ports, once the welcome names them (`midiPorts`, `hasRemoteInput`):
+  `AudShellPortNames` names the further outputs, `AudShellMidi.port` plays one,
+  `AudShellRemoteMidi` brings the second input, `AudShellMidiStatus` counts what
+  got lost.
 - Every message names the plugin `instance` it belongs to;
   `AudShellMessage.fromJson` reads what `toJson` writes.
 - `AudShellCodec.encode(message)` frames a message: a 4-byte little-endian
@@ -159,7 +163,9 @@ Future<void> main() async {
 - Without `editor` in `plugin.json` the plugin shows the DAW's generic
   view
 - The test host (`host.js`), the RealtimeSanitizer and `--editor` are
-  macOS only
+  macOS only; on Windows `host.js` runs `--ports` alone
+- A DAW hears of controllers at the second MIDI input through `IMidiMapping`;
+  `IMidiMapping2` is not answered
 
 ## Documentation
 
@@ -195,6 +201,13 @@ Future<void> main() async {
     plays; the DAW hears that its project and maybe the latency changed.
   - Input: with `inputs` 1 in `plugin.json` an auxiliary stereo bus, off until
     the DAW switches it on; most DAWs show it as a side-chain.
+  - MIDI ports: with `midiPorts` in `plugin.json` that many event outputs behind
+    "MIDI Out", which the editor names and plays one by one; the DAW hears
+    `kIoTitlesChanged` once per change, and the state keeps the names. With
+    `remoteInput` a second event input under this name, whose notes, controllers,
+    pressure and pitch bend go to the editor with their sample positions and not
+    into the graph; its controllers are up to 2,080 more hidden parameters. The tail
+    is infinite with either, so that a DAW goes on processing a silent instance.
   - Assets: the content of the app the plugin ships in, found through the
     link a DAW loads it by, or through the app's bundle id.
   - Symbol hygiene (plugin-004): the bundle exports only the three VST3
@@ -219,6 +232,14 @@ Future<void> main() async {
   the graph while blocks of 128 frames render in realtime: no late block, notes
   at their frames, the same sound from the saved state, the input. `host.js`
   also plays a state of version 1.0.0 (`test/host/fixtures`).
+- `host.js --ports` runs the plugin of `test/host/ports`: its editor names 64
+  outputs, plays them at their frames and answers the second input; what one
+  platform checks the other does too (`test/host/aud_vst3_port_checks.hpp`). It
+  also measures the way from the second input to the editor and back.
+- The trial plugin (`test/trial`, `scripts/trial.js`): no part of the shell, but a
+  plugin that writes down what a DAW does with 64 MIDI outputs, two further MIDI
+  inputs and up to 64 audio inputs, in `AudPortTrial.log` in the home folder.
+  Its switches are parameters of the DAW's generic view.
 - The editor (decision plugin-003, variant S; `src/aud_vst3_editor.mm`):
   the Flutter app the configuration names under `editor`, copied into the
   bundle's `Contents/Helpers` by `build-plugin.js --editor <app>`. One
@@ -251,7 +272,7 @@ Future<void> main() async {
 ## Status
 
 Before 1.0 - the API may change between minor versions. The shell
-protocol is at version 3.
+protocol is at version 5.
 
 ## Contributing
 
@@ -283,6 +304,9 @@ the SDK's validator on the bundles of `build/vst3` or on the given ones.
 rendered offline with presets (`--render 0,13,27 --presets 28`), played
 live, its preset restored with the project, its editor shown and captured
 (`--plugin <name>`, `--show-editor s`).
+`trial.js` builds the trial plugin, checks its MIDI buses and copies it into the
+VST3 folder with `--install`; `trial.js --check <bundle>` looks at those of another
+plugin.
 `vendor-vst3sdk.js` vendors the subset of the VST3 SDK into
 `src/third_party/vst3sdk` and writes `src/third_party/NOTICES.md`.
 
@@ -290,8 +314,8 @@ On Windows the scripts take clang++, lld-link and llvm-readobj from the LLVM
 of Visual Studio (component "C++ Clang compiler for Windows");
 `build-plugin.js --install` copies the bundle into
 `%LOCALAPPDATA%\Programs\Common\VST3`, which REAPER and Cubase scan.
-`build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js` and
-`vendor-vst3sdk.js` run there.
+`build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
+`trial.js`, `host.js --ports` and `vendor-vst3sdk.js` run there.
 
 ## License
 

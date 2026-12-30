@@ -19,6 +19,7 @@
 #include "aud_plugin_graph.hpp"
 #include "aud_plugin_midi.hpp"
 #include "aud_plugin_packages.hpp"
+#include "aud_plugin_ports.hpp"
 #include "aud_plugin_settings.hpp"
 #include "aud_plugin_transport.hpp"
 
