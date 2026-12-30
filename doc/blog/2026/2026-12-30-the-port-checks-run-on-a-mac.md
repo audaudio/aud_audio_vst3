@@ -31,7 +31,8 @@ found in the LICENSE file in the root of this package.
   that shall be silent at once ends its notes when it gets `hide`
 - `--block n` takes the frames of a block, `--busy` keeps the UI thread at work
   four fifths of the time
-- `host.js --graph` still expected version 4 of the shell protocol; it expects 5
+- `host.js --graph` still expected exactly version 4 of the shell protocol; it
+  takes every version from 4 on, which brought the graph
 
 ## The way of the second input
 

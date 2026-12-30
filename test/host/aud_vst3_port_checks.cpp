@@ -502,7 +502,7 @@ RemotePlan planRemote(Player& player) {
   RemotePlan plan;
   plan.first = player.position() + 4 * blockFrames;
   for (int i = 0; i < kRemoteNotes; ++i) {
-    const int64_t inBlock = i % 3 == 0 ? 0 : i % 3 == 1 ? 255 : 511;
+    const int64_t inBlock = i % 3 == 0 ? 0 : i % 3 == 1 ? blockFrames / 2 - 1 : blockFrames - 1;
     const int64_t frame = plan.first + i * kRemoteSpacing + inBlock;
     planNote(player, 1, remotePitch(i), frame, frame + 600);
     plan.notes.push_back(frame);
@@ -653,7 +653,8 @@ void checkPortHeld(const Rig& rig, IPtr<IPlugView>& view) {
   const int64_t held = rig.player.position();
   rig.platform.detach(view);
   view = nullptr;
-  playUntil(rig, held + 48000 + static_cast<int64_t>(rig.platform.editorStaysMs) * 48);
+  const double goneAfter = 1 + rig.platform.editorStaysMs / 1000.0;
+  playUntil(rig, held + static_cast<int64_t>(goneAfter * kSampleRate));
   const std::vector<Left> left = rig.player.left();
   const auto ended = std::count_if(left.begin(), left.end(), [&](const Left& l) {
     return l.frame >= held && isNote(l.event, false, 70) &&

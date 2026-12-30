@@ -212,10 +212,13 @@ async function portsPlugin() {
 async function main() {
   let args = process.argv.slice(2);
   if (args[0] === '--ports') {
+    const options = args.slice(1);
+    if (windows && options.length > 0) throw new Error('--ports takes no options on Windows');
     const bundle = await portsPlugin();
     const log = path.join(buildDir, 'ports', 'editor.log');
     fs.rmSync(log, { force: true });
-    const result = spawnSync(await (windows ? buildWindowsHost() : buildHost()), [bundle, '--ports', log, ...args.slice(1)], {
+    const host = await (windows ? buildWindowsHost() : buildHost());
+    const result = spawnSync(host, [bundle, '--ports', log, ...options], {
       stdio: 'inherit',
       env: { ...process.env, AUD_VST3_LOG: log },
     });

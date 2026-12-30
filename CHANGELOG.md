@@ -5,6 +5,7 @@
 ### Changed
 
 - Run the port checks on a Mac and log refused MIDI once a second
+- Refuse unknown options of the port checks
 
 ## 1.2.0 - 2026-12-30
 

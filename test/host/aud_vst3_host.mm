@@ -671,7 +671,7 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
 
   const std::string welcome = editorLine(log, "welcome");
   report("graphEditor",
-         numberIn(welcome, "version") == 5 && !editorLine(log, "done").empty() &&
+         numberIn(welcome, "version") >= 4 && !editorLine(log, "done").empty() &&
              editorLine(log, "error").empty() && editorLine(log, "failed").empty(),
          "\"failed\":\"" + std::string(editorLine(log, "failed").empty() ? "" : "see log") + "\"");
   report("graphAdopted", numberIn(editorLine(log, "adopted"), "ms") > 0 && late == 0,
@@ -1332,6 +1332,10 @@ int main(int argc, char** argv) {
       const std::string arg = argv[i];
       if (arg == "--block" && i + 1 < argc) frames = std::max(32, std::atoi(argv[++i]));
       else if (arg == "--busy") busy = true;
+      else {
+        std::fprintf(stderr, "unknown option %s of --ports\n", arg.c_str());
+        return 2;
+      }
     }
     return checkPorts(bundle, argv[3], frames, busy) == 0 ? 0 : 1;
   }
