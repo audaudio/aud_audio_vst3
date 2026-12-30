@@ -32,6 +32,14 @@ void releaseUiThread();
 // retainUiThread() holds.
 bool runOnUiThread(void (*task)(void*), void* context);
 
+#if _WIN32
+// #############################################################################
+// [UI thread] Calls `tick` with `context` every `milliseconds` until
+// stopUiTimer(); the UI thread has to be retained. A context has one timer.
+void startUiTimer(unsigned milliseconds, void (*tick)(void*), void* context);
+void stopUiTimer(void* context);
+#endif
+
 }  // namespace aud_vst3
 
 #endif  // AUD_VST3_UI_THREAD_HPP

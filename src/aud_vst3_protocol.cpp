@@ -105,6 +105,24 @@ std::optional<std::vector<uint8_t>> midiBytesOf(const Json& json) {
 }
 
 // #############################################################################
+std::optional<Json> paramMessage(const Plugin& plugin, uint32_t id,
+                                 double normalized) {
+  const ParamMapping* m = plugin.mapping(id);
+  if (m == nullptr) return std::nullopt;
+  Json json = message("param");
+  json.set("id", number(id));
+  json.set("value", number(m->toPlain(normalized)));
+  return json;
+}
+
+// #############################################################################
+Json presetMessage(uint32_t index) {
+  Json json = message("preset");
+  json.set("index", number(index));
+  return json;
+}
+
+// #############################################################################
 std::optional<std::vector<std::string>> namesOf(const Json& json) {
   const Json* names = json.find("names");
   if (names == nullptr || !names->isArray()) return std::nullopt;
@@ -117,7 +135,7 @@ std::optional<std::vector<std::string>> namesOf(const Json& json) {
 }
 
 // #############################################################################
-Json welcomeOf(Plugin& plugin) {
+Json welcomeOf(Plugin& plugin, const Json* place) {
   const Settings& settings = plugin.settings();
   Json welcome = message("welcome");
   welcome.set("name", Json::ofString(settings.name));
@@ -128,6 +146,13 @@ Json welcomeOf(Plugin& plugin) {
   welcome.set("settings", Json::ofString(plugin.editorSettings()));
   welcome.set("midiPorts", number(settings.midiPorts));
   welcome.set("hasRemoteInput", Json::ofBool(!settings.remoteInput.empty()));
+  welcome.set("editorStays", Json::ofBool(settings.keepsEditor));
+  const std::pair<const char*, double> geometry[] = {
+      {"width", settings.editorWidth}, {"height", settings.editorHeight}, {"scale", 1}};
+  for (const auto& [key, fallback] : geometry) {
+    const Json* value = place != nullptr ? place->find(key) : nullptr;
+    welcome.set(key, number(value != nullptr ? value->number : fallback));
+  }
   return welcome;
 }
 

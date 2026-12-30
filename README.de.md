@@ -167,7 +167,8 @@ Future<void> main() async {
 - Ohne `editor` in `plugin.json` zeigt das Plugin die generische View der
   DAW
 - Den Test-Host (`host.js`), den RealtimeSanitizer und `--editor` gibt es
-  nur unter macOS; unter Windows kann `host.js` nur `--ports`
+  nur unter macOS; unter Windows kann `host.js` nur `--ports` und
+  `--stays`
 - Eine DAW fragt über `IMidiMapping` nach den Controllern des zweiten
   MIDI-Eingangs; `IMidiMapping2` wird nicht beantwortet
 
@@ -275,6 +276,11 @@ Future<void> main() async {
   Ausgänge, spielt sie zu ihren Frames und beantwortet den zweiten Eingang; beide
   Plattformen prüfen dasselbe (`test/host/aud_vst3_port_checks.hpp`). Es misst auch
   den Weg vom zweiten Eingang zum Editor und zurück.
+- Ein Editor, der bleibt (`"editorLifetime": "instance"`): Er gehört seiner Instanz
+  und keiner Ansicht. Er startet mit der ersten Ansicht oder mit `setActive`, wenn der
+  Zustand einen Graphen eines Editors enthält, und endet mit `terminate`. Unter Windows
+  wartet eine Ansicht, die geht, höchstens 300 ms, bis der Editor ihr Fenster verlassen
+  hat (`hide`, `hidden`). `host.js --stays` prüft es.
 - Das Versuchs-Plugin (`test/trial`, `scripts/trial.js`): kein Teil der Shell,
   sondern ein Plugin, das in `AudPortTrial.log` im Home-Ordner aufschreibt, was
   eine DAW mit 64 MIDI-Ausgängen, zwei weiteren MIDI-Eingängen und bis zu 64
@@ -284,7 +290,7 @@ Future<void> main() async {
 ## Status
 
 Vor 1.0 - die API kann sich zwischen Minor-Versionen ändern. Das
-Shell-Protokoll steht bei Version 5.
+Shell-Protokoll steht bei Version 6.
 
 ## Mitwirken
 
@@ -329,7 +335,7 @@ LLVM von Visual Studio (Komponente „C++-Clang-Compiler für Windows");
 `build-plugin.js --install` kopiert das Bundle nach
 `%LOCALAPPDATA%\Programs\Common\VST3`, das REAPER und Cubase durchsuchen.
 `build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
-`trial.js`, `host.js --ports` und `vendor-vst3sdk.js` laufen dort.
+`trial.js`, `host.js --ports`, `host.js --stays` und `vendor-vst3sdk.js` laufen dort.
 
 ## Lizenz
 

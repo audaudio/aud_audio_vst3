@@ -92,6 +92,9 @@ bundle, without `Info.plist`, `PkgInfo` and `Helpers`:
   // output as the input of a track.
   "midiPorts": 64,
   "remoteInput": "Example Remote",
+  // "instance" keeps the editor without a view: a plugin that makes its notes in
+  // its editor plays with a closed window. "view" is the default.
+  "editorLifetime": "view",
   // The app group the sandboxed editor is signed with: the plugin names
   // the Mach port of the editor's frames with it as prefix, the only names
   // a sandboxed process may look up.

@@ -13,6 +13,7 @@
     "Editor that changes the graph of its instance while the DAW plays; the edited graph in the state (header version 3), auxiliary input, transport and timed MIDI for the editor; its temporary nodes do not mark the project as changed",
     "Editor in a DAW: no pause on occlusion, geometry without onSize, surfaces kept in use replaced, notes of an ended editor released",
     "Up to 255 named event outputs behind MIDI Out, a second event input for the editor with hidden parameters of its own, infinite tail (midiPorts, remoteInput)",
+    "Editor that stays with its instance without a view, on macOS and Windows (editorLifetime)",
     "Windows (ticket 38): a DLL with the static runtime, junction and containing-folder locations, the editor as a child window of another process over a Unix domain socket (plugin-008, plugin-009)",
     "Vendored VST3 SDK 3.8.1 subset for macOS and Windows; Node build, validator, test host with editor checks and a small one for Windows, checks of the MIDI ports, trial plugin that logs what a DAW does, REAPER script"
   ],

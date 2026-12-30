@@ -26,7 +26,7 @@ class SocketServer;
 
 // #############################################################################
 // The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 5;
+constexpr int kProtocolVersion = 6;
 
 // #############################################################################
 // A message with its type.
@@ -51,14 +51,22 @@ bool isTrue(const aud::Json& json, const char* key);
 std::optional<std::vector<uint8_t>> midiBytesOf(const aud::Json& json);
 
 // #############################################################################
+// What an editor hears of the DAW: a parameter with its plain value, none for one
+// the DAW does not see, and the preset that plays.
+std::optional<aud::Json> paramMessage(const Plugin& plugin, uint32_t id,
+                                      double normalized);
+aud::Json presetMessage(uint32_t index);
+
+// #############################################################################
 // The names of a message `portNames`; none when they are no list of texts.
 std::optional<std::vector<std::string>> namesOf(const aud::Json& json);
 
 // #############################################################################
-// [UI thread] The welcome of an instance, but for the size of its view: the
-// version, the parameters the DAW sees with their values, the presets, the
-// settings of the editor and the MIDI ports.
-aud::Json welcomeOf(Plugin& plugin);
+// [UI thread] The welcome of an instance: the version, the parameters the DAW
+// sees with their values, the presets, the settings of the editor, the MIDI ports,
+// and the size and scale of its view, `place` (a message `place`), or without one
+// the size of the settings.
+aud::Json welcomeOf(Plugin& plugin, const aud::Json* place);
 
 // #############################################################################
 // What sends messages of `instance` to the editor of `server` from any thread,

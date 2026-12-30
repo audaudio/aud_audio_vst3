@@ -55,7 +55,7 @@ namespace aud_vst3 {
 uint32_t presetParamId();
 
 // #############################################################################
-// What a view learns from the plugin, on the DAW's UI thread.
+// What an editor learns from the plugin, on the DAW's UI thread.
 class PluginObserver {
  public:
   // ...........................................................................
@@ -64,7 +64,7 @@ class PluginObserver {
 
   // ...........................................................................
   // A parameter the DAW sees changed through the DAW, a preset or another
-  // view.
+  // editor.
   virtual void paramChanged(uint32_t id, double normalized) = 0;
 
   // ...........................................................................
@@ -73,7 +73,7 @@ class PluginObserver {
 };
 
 // #############################################################################
-// What the editor keeps per plugin instance across its views.
+// What the editor keeps per plugin instance across its views, or without any.
 class EditorState {
  public:
   // ...........................................................................
@@ -196,11 +196,11 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   void removeObserver(PluginObserver* observer);
 
   // ...........................................................................
-  // [UI thread] Begins a gesture of `owner` on parameter `id`. The plugin
+  // [UI thread] Begins a gesture of `owner`, a view, on parameter `id`. The plugin
   // keeps the open gestures per owner, so that endEdits() closes what a
   // closed view or a crashed editor left open: the DAW must see an endEdit
   // for every beginEdit.
-  void editBegin(uint32_t id, const PluginObserver* owner);
+  void editBegin(uint32_t id, const void* owner);
 
   // ...........................................................................
   // [UI thread] Changes parameter `id` in the controller, in the DAW and in
@@ -209,11 +209,11 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 
   // ...........................................................................
   // [UI thread] Ends the gesture of `owner` on parameter `id`.
-  void editEnd(uint32_t id, const PluginObserver* owner);
+  void editEnd(uint32_t id, const void* owner);
 
   // ...........................................................................
   // [UI thread] Ends every gesture `owner` left open.
-  void endEdits(const PluginObserver* owner);
+  void endEdits(const void* owner);
 
   // ...........................................................................
   // [UI thread] The editor chose the preset at `index`: it plays, the DAW
@@ -227,8 +227,8 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 
   // ...........................................................................
   // [UI thread] The editor of `owner`, of the protocol version `version`, shows a
-  // view of the instance: from now on it hears the transport and may use the
-  // graph. `send` is called on the UI thread until disconnectEditor(), or until
+  // view of the instance or stays without one: from now on it hears the transport
+  // and may use the graph. `send` is called on the UI thread until disconnectEditor(), or until
   // the editor of another owner takes its place: an instance has one editor at
   // a time, the one that connected last. An editor that is connected already
   // keeps its session. `sendAtOnce` is called on the control thread of the
@@ -281,6 +281,8 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // [UI thread] Reads latency and tail; tells the DAW when the first changed.
   void refreshLatency();
 
+  // Starts the editor of an instance that plays with it, behind the call.
+  void keepEditorLater();
   // [UI thread] The parts of editorMessage().
   void editorMidi(const aud::Json& message);
   void editorPortNames(const aud::Json& message);
@@ -354,11 +356,15 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   std::unique_ptr<GraphSession> session_;
   const void* editorOwner_ = nullptr;
   std::shared_ptr<bool> sessionAlive_;
-  // The views and their open gestures (UI thread).
+  // The editors, and the open gestures of the views (UI thread).
   std::vector<PluginObserver*> observers_;
-  std::map<const PluginObserver*, std::set<uint32_t>> openEdits_;
+  std::map<const void*, std::set<uint32_t>> openEdits_;
   std::shared_ptr<EditorState> editorState_;
   std::string editorSettings_;  // UI thread
+  // Whether the DAW set the instance active, and whether its state holds a graph an
+  // editor made.
+  std::atomic<bool> isActive_{false};
+  std::atomic<bool> hasEditedState_{false};
   // Whether the views and the UI thread's blocks may still touch the
   // plugin; terminate clears it on the UI thread.
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -387,6 +393,12 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 // Creates the editor's view of `plugin` (aud_vst3_editor.mm on macOS,
 // aud_vst3_editor_win.cpp on Windows); null when there is none.
 Steinberg::IPlugView* createEditorView(Plugin* plugin);
+
+// #############################################################################
+// [UI thread] Starts the editor of `plugin` without a view, when its settings say
+// that it stays (Settings::keepsEditor) and it does not run yet; it ends with the
+// EditorState of the plugin. One per platform, as createEditorView().
+void keepEditor(Plugin* plugin);
 
 }  // namespace aud_vst3
 

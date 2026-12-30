@@ -16,6 +16,9 @@
 //   node scripts/host.js --ports                the plugin of test/host/ports,
 //     whose editor names and plays its MIDI outputs and answers its second MIDI
 //     input; on macOS and Windows
+//   node scripts/host.js --stays                the same plugin, whose editor stays
+//     with its instance: it starts without a view, views come and go, it comes back
+//     after a crash and ends with the instance and with the host
 //   node scripts/host.js <bundle.vst3> [--wav <dir>] [--presets n]
 //     [--realtime-seconds s] [--editor s [--snapshot <png>] [--click x,y]]
 
@@ -23,7 +26,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const {
   root,
@@ -124,20 +127,23 @@ function buildHost() {
 // `source` into a program without a window; returns the bundle. On macOS the
 // editor is the app plugin.json names, inside the bundle; on Windows a program
 // next to it, where plugin.json leads then.
-async function editorPlugin(name, source) {
-  const out = path.join(buildDir, name);
-  let config = path.join(root, 'test', 'host', name, 'plugin.json');
-  const settings = JSON.parse(fs.readFileSync(config, 'utf8'));
+// `changes` are keys of plugin.json this run has otherwise.
+async function editorPlugin({ name, source, out: outName = name, changes = {} }) {
+  const out = path.join(buildDir, outName);
+  const original = path.join(root, 'test', 'host', name);
+  const settings = {
+    ...JSON.parse(fs.readFileSync(path.join(original, 'plugin.json'), 'utf8')),
+    ...changes,
+  };
   const editor = path.basename(settings.editor, '.app');
   fs.mkdirSync(out, { recursive: true });
+  const folder = path.join(out, 'plugin');
+  fs.cpSync(original, folder, { recursive: true });
+  const config = path.join(folder, 'plugin.json');
+  if (windows) settings.editor = `containing-folder:${editor}.exe`;
+  fs.writeFileSync(config, JSON.stringify(settings, null, 2));
   if (windows) {
-    const executable = path.join(out, `${editor}.exe`);
-    run('dart', ['compile', 'exe', source, '-o', executable]);
-    const folder = path.join(out, 'plugin');
-    fs.cpSync(path.dirname(config), folder, { recursive: true });
-    config = path.join(folder, 'plugin.json');
-    const editorOf = { ...settings, editor: `containing-folder:${editor}.exe` };
-    fs.writeFileSync(config, JSON.stringify(editorOf, null, 2));
+    run('dart', ['compile', 'exe', source, '-o', path.join(out, `${editor}.exe`)]);
     return build(parseArgs(['--config', config, '--out', out]));
   }
   const app = path.join(out, `${editor}.app`);
@@ -160,23 +166,66 @@ async function editorPlugin(name, source) {
 }
 
 // The checks with an editor of their own: their plugin and its editor.
+const sourceOf = (file) => path.join(root, 'test', 'host', file);
 const editorChecks = {
-  '--graph': { name: 'graph', source: 'graph_editor.dart' },
-  '--ports': { name: 'ports', source: 'port_editor.dart' },
+  '--graph': { name: 'graph', source: sourceOf('graph_editor.dart') },
+  '--ports': { name: 'ports', source: sourceOf('port_editor.dart') },
+  '--stays': {
+    name: 'ports',
+    source: sourceOf('port_editor.dart'),
+    out: 'stays',
+    changes: {
+      name: 'Aud Stays Test',
+      bundleId: 'com.example.audAudioVst3StaysTest',
+      classId: '41554433455841504C45000000000004',
+      editorLifetime: 'instance',
+    },
+  },
 };
+
+// Whether the process `pid` runs.
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Ends a host by force whose plugin has an editor without a view: no process may be
+// left. Returns whether that holds.
+async function endsWithItsHost(binary, bundle, log) {
+  fs.rmSync(log, { force: true });
+  const child = spawn(binary, [bundle, '--stays-hang', log], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, AUD_VST3_LOG: log },
+  });
+  let output = '';
+  child.stdout.on('data', (data) => (output += data));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  for (let i = 0; i < 300 && !output.includes('staysHangs'); ++i) await wait(100);
+  const pid = Number(/"staysHangs","ok":true,"pid":(\d+)/.exec(output)?.[1] ?? 0);
+  const started = pid > 0 && isRunning(pid);
+  child.kill('SIGKILL');
+  for (let i = 0; i < 30 && pid > 0 && isRunning(pid); ++i) await wait(100);
+  const ok = started && !isRunning(pid);
+  console.log(JSON.stringify({ check: 'staysKilledHost', ok, started }));
+  return ok;
+}
 
 async function main() {
   let args = process.argv.slice(2);
   const checks = editorChecks[args[0]];
   if (checks) {
-    if (windows && args[0] !== '--ports') {
+    if (windows && args[0] === '--graph') {
       throw new Error(`${args[0]} runs on macOS only`);
     }
-    const log = path.join(buildDir, checks.name, 'editor.log');
-    const source = path.join(root, 'test', 'host', checks.source);
-    const bundle = await editorPlugin(checks.name, source);
+    const log = path.join(buildDir, checks.out ?? checks.name, 'editor.log');
+    const bundle = await editorPlugin(checks);
+    const binary = await buildHost();
     fs.rmSync(log, { force: true });
-    const result = spawnSync(await buildHost(), [bundle, args[0], log], {
+    const result = spawnSync(binary, [bundle, args[0], log], {
       stdio: 'inherit',
       env: { ...process.env, AUD_VST3_LOG: log },
     });
@@ -184,9 +233,12 @@ async function main() {
       // The end tells what went wrong; the checks print a lot.
       console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-60).join('\n'));
     }
-    process.exit(result.status ?? 1);
+    const passed =
+      result.status === 0 &&
+      (args[0] !== '--stays' || (await endsWithItsHost(binary, bundle, log)));
+    process.exit(passed ? 0 : 1);
   }
-  if (windows) throw new Error('On Windows the host runs --ports only');
+  if (windows) throw new Error('On Windows the host runs --ports and --stays only');
   if (args.length === 0 || args[0].startsWith('--')) {
     const bundle = await build(parseArgs([]));
     args = [bundle, '--fixtures', path.join(root, 'test', 'host', 'fixtures'), ...args];

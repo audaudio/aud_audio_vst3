@@ -10,7 +10,7 @@
 // editor and pumps its messages while a thread renders. The checks of the
 // editor's frames are those of the host of macOS (aud_vst3_host.mm).
 //
-//   aud_vst3_host <bundle.vst3> --ports <log>
+//   aud_vst3_host <bundle.vst3> --ports|--stays|--stays-hang <log>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -89,8 +89,13 @@ HWND makeWindow(int width, int height) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 4 || std::strcmp(argv[2], "--ports") != 0) {
-    std::fprintf(stderr, "usage: aud_vst3_host <bundle.vst3> --ports <log>\n");
+  void (*run)(const PortHost&) = nullptr;
+  if (argc == 4 && std::strcmp(argv[2], "--ports") == 0) run = checkPorts;
+  if (argc == 4 && std::strcmp(argv[2], "--stays") == 0) run = checkStays;
+  if (argc == 4 && std::strcmp(argv[2], "--stays-hang") == 0) run = hangWithEditor;
+  if (run == nullptr) {
+    std::fprintf(stderr,
+                 "usage: aud_vst3_host <bundle.vst3> --ports|--stays|--stays-hang <log>\n");
     return 2;
   }
   std::string error;
@@ -136,11 +141,19 @@ int main(int argc, char** argv) {
   checks.becomeRealtime = [](double) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
   };
+  checks.isRunning = [](int64_t pid) {
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (process == nullptr) return false;
+    const bool isRunning = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return isRunning;
+  };
+  checks.sharesWindows = true;
   checks.report = report;
   // A thread that sleeps for a block needs a finer clock than the 15.6 ms of the
   // default.
   timeBeginPeriod(1);
-  checkPorts(checks);
+  run(checks);
   timeEndPeriod(1);
   return failures == 0 ? 0 : 1;
 }

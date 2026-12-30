@@ -1,0 +1,62 @@
+<!--
+@license
+Copyright (c) Audanika. All Rights Reserved.
+
+Use of this source code is governed by terms that can be
+found in the LICENSE file in the root of this package.
+-->
+
+# Der Editor spielt weiter, wenn das Fenster schließt
+
+## Motivation
+
+- Der Editor einer Instanz endete mit seiner Ansicht: unter Windows sofort, auf dem
+  Mac nach zehn Sekunden. Ein Plugin, das dort seine Noten macht, schwieg bei
+  geschlossenem Fenster und in einem gerade geöffneten Projekt
+
+## Strategie
+
+- Was einer Ansicht gehörte, gehört der Instanz: der Prozess, der Socket, die
+  Aufsicht über beide und was die DAW ändert. Eine Ansicht ist dort zu Gast
+- Es ändert sich nur ein Plugin, das es verlangt: `"editorLifetime": "instance"` in
+  `plugin.json`
+
+## Wann er startet und endet
+
+- Mit der ersten Ansicht, wie bisher; von da an bleibt er
+- Mit `setActive`, ohne Ansicht, bei einer Instanz, deren Zustand einen Graphen
+  enthält, den ein Editor gemacht hat. Nicht mit `initialize`, das eine DAW auch für
+  einen Scan aufruft. Eine neue Instanz und ein Projekt von früher starten keinen
+  Prozess
+- Mit `terminate` endet er. Eine Instanz aus- und einzuschalten lässt ihn in Ruhe.
+  Nach einem Absturz ist er in zwei Sekunden zurück
+
+## Unter Windows
+
+- Das Fenster des Editors ist ein Kind des Fensters der DAW und würde mit ihm
+  sterben. Eine Ansicht, die geht, sagt `hide` und wartet auf `hidden`, höchstens
+  300 ms. Dabei beantwortet sie, was Windows zwischen den beiden Fenstern sendet
+- Ein Editor, der nicht geht, wird beendet und ohne Ansicht neu gestartet
+- Ein Editor mit einem Protokoll unter 6 endet mit seiner Ansicht, wie bisher
+
+## Auf dem Mac
+
+- Ein Prozess bedient alle Instanzen. Die zehn Sekunden zählen ab dem Moment, in dem
+  keine Ansicht offen ist und keine Instanz ihn behält
+
+## Nachweis
+
+- `node scripts/host.js --stays`: Ein Projekt wird geladen und aktiv gesetzt, und der
+  Editor beantwortet ohne Ansicht eine Note am zweiten Eingang. Zehn Ansichten gehen
+  auf und zu, während 500 Noten laufen: Keine geht verloren, keine hängt, der Editor
+  ist derselbe. Er kommt zurück, nachdem er endete, und nichts bleibt übrig, wenn die
+  Instanz oder der Host endet
+- `host.js`, `--graph`, `--ports` und der Validator bestehen wie bisher
+
+## Offene Punkte
+
+- Die Windows-Hälfte lief mit denselben Prüfungen auf einer Nachbildung der
+  Windows-Aufrufe auf einem Mac. Für Windows kompiliert ist sie nicht
+- Ein echter Editor muss das Fenster selbst verlassen, wenn er `hide` hört, und sein
+  Fenster aus `place` nehmen
+- Einen Parameter zu ändern braucht weiter eine Ansicht: Gesten gehören zu ihr

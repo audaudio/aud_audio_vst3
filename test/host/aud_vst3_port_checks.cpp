@@ -120,11 +120,18 @@ class PortInstance {
     controller_->setComponentHandler(&handler);
   }
 
-  ~PortInstance() {
+  ~PortInstance() { end(); }
+
+  // Ends the instance, as a DAW that removes the plugin.
+  void end() {
     stop();
     if (!component_) return;
     controller_->setComponentHandler(nullptr);
     component_->terminate();
+    mapping_ = nullptr;
+    controller_ = nullptr;
+    processor_ = nullptr;
+    component_ = nullptr;
   }
 
   bool isValid() const { return component_ && processor_ && controller_ && mapping_; }
@@ -400,10 +407,129 @@ class PortInstance {
 };
 
 // #############################################################################
-// The run: one instance with its editor, and what the checks share.
-class PortChecks {
+// What the runs share: reports, and the lines the editor prints.
+class Checks {
  public:
-  explicit PortChecks(const PortHost& host) : host_(host), a_(host) {}
+  explicit Checks(const PortHost& host) : host_(host) {}
+
+ protected:
+  void report(const std::string& check, bool ok, const std::string& detail) const {
+    host_.report(check, ok, detail);
+  }
+
+  static std::string truth(bool value) { return value ? "true" : "false"; }
+
+  static std::string milliseconds(int64 frames) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f",
+                  static_cast<double>(frames) / kSampleRate * 1000);
+    return text;
+  }
+
+  static bool contains(const std::vector<char>& bytes, const std::string& text) {
+    return std::search(bytes.begin(), bytes.end(), text.begin(), text.end()) !=
+           bytes.end();
+  }
+
+  // The messages as text, for a check that failed: the first ones.
+  static std::string shown(const std::vector<Midi>& messages) {
+    std::string text;
+    for (size_t i = 0; i < std::min<size_t>(20, messages.size()); ++i) {
+      const Midi& m = messages[i];
+      char one[80];
+      std::snprintf(one, sizeof(one), "%s%lld:%d %02x %d %d", i > 0 ? ", " : "",
+                    static_cast<long long>(m.frame), static_cast<int>(m.bus),
+                    static_cast<unsigned>(m.status), static_cast<int>(m.data1),
+                    static_cast<int>(m.data2));
+      text += one;
+    }
+    return "\"" + text + "\"";
+  }
+
+  // Reports a check of messages, which it lists when it failed.
+  void reportMidi(const std::string& check, bool ok, const std::string& detail,
+                  const std::vector<Midi>& got,
+                  const std::vector<Midi>& expected) const {
+    report(check, ok,
+           ok ? detail
+              : detail + ",\"got\":" + shown(got) + ",\"wanted\":" + shown(expected));
+  }
+
+  static std::vector<Midi> sorted(std::vector<Midi> messages) {
+    std::sort(messages.begin(), messages.end(), [](const Midi& a, const Midi& b) {
+      return std::tie(a.frame, a.bus, a.status, a.data1, a.data2) <
+             std::tie(b.frame, b.bus, b.status, b.data1, b.data2);
+    });
+    return messages;
+  }
+
+  static double numberIn(const std::string& line, const std::string& key) {
+    const size_t at = line.find("\"" + key + "\":");
+    return at == std::string::npos ? -1
+                                   : std::atof(line.c_str() + at + key.size() + 3);
+  }
+
+  // What the log has so far.
+  std::string logged() const {
+    std::string text;
+    if (std::FILE* file = std::fopen(host_.log.c_str(), "rb")) {
+      char chunk[4096];
+      size_t got = 0;
+      while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) text.append(chunk, got);
+      std::fclose(file);
+    }
+    return text;
+  }
+
+  // The last line the editor printed for `step`; empty when it is not there.
+  std::string lineOf(const std::string& step) const {
+    const std::string text = logged();
+    const size_t at = text.rfind("{\"editor\":\"" + step + "\"");
+    if (at == std::string::npos) return {};
+    const size_t end = text.find('\n', at);
+    return end == std::string::npos ? std::string() : text.substr(at, end - at);
+  }
+
+  void waitUntil(const std::function<bool()>& done, double seconds) {
+    const auto start = Clock::now();
+    while (!done() && secondsSince(start) < seconds) host_.pump(0.01);
+  }
+
+  // The line of `step` as soon as the editor prints it; empty after `seconds`.
+  // Every step prints a line of its own once.
+  std::string waitFor(const std::string& step, double seconds) {
+    std::string line;
+    waitUntil([&] { return !(line = lineOf(step)).empty(); }, seconds);
+    return line;
+  }
+
+  // How often the editor printed a line for `step`.
+  size_t countOf(const std::string& step) const {
+    const std::string text = logged();
+    const std::string start = "{\"editor\":\"" + step + "\"";
+    size_t count = 0;
+    for (size_t at = text.find(start); at != std::string::npos;
+         at = text.find(start, at + 1)) {
+      ++count;
+    }
+    return count;
+  }
+
+  // The `count`th line of `step`, as soon as the editor prints it; empty after
+  // `seconds`.
+  std::string waitForCount(const std::string& step, size_t count, double seconds) {
+    waitUntil([&] { return countOf(step) >= count; }, seconds);
+    return countOf(step) >= count ? lineOf(step) : std::string();
+  }
+
+  const PortHost& host_;
+};
+
+// #############################################################################
+// The run: one instance with its editor, and what the checks share.
+class PortChecks : private Checks {
+ public:
+  explicit PortChecks(const PortHost& host) : Checks(host), a_(host) {}
 
   void run() {
     if (!a_.isValid()) {
@@ -442,10 +568,6 @@ class PortChecks {
   }
 
  private:
-  void report(const std::string& check, bool ok, const std::string& detail) {
-    host_.report(check, ok, detail);
-  }
-
   // ...........................................................................
   // The buses of an instance nobody named, and what a DAW asks of it.
   void checkBuses() {
@@ -766,93 +888,237 @@ class PortChecks {
                ended, held);
   }
 
-  // ...........................................................................
-  // Helpers
-
-  static std::string truth(bool value) { return value ? "true" : "false"; }
-
-  static std::string milliseconds(int64 frames) {
-    char text[32];
-    std::snprintf(text, sizeof(text), "%.1f",
-                  static_cast<double>(frames) / kSampleRate * 1000);
-    return text;
-  }
-
-  static bool contains(const std::vector<char>& bytes, const std::string& text) {
-    return std::search(bytes.begin(), bytes.end(), text.begin(), text.end()) !=
-           bytes.end();
-  }
-
-  // The messages as text, for a check that failed: the first ones.
-  static std::string shown(const std::vector<Midi>& messages) {
-    std::string text;
-    for (size_t i = 0; i < std::min<size_t>(20, messages.size()); ++i) {
-      const Midi& m = messages[i];
-      char one[80];
-      std::snprintf(one, sizeof(one), "%s%lld:%d %02x %d %d", i > 0 ? ", " : "",
-                    static_cast<long long>(m.frame), static_cast<int>(m.bus),
-                    static_cast<unsigned>(m.status), static_cast<int>(m.data1),
-                    static_cast<int>(m.data2));
-      text += one;
-    }
-    return "\"" + text + "\"";
-  }
-
-  // Reports a check of messages, which it lists when it failed.
-  void reportMidi(const std::string& check, bool ok, const std::string& detail,
-                  const std::vector<Midi>& got, const std::vector<Midi>& expected) {
-    report(check, ok,
-           ok ? detail
-              : detail + ",\"got\":" + shown(got) + ",\"wanted\":" + shown(expected));
-  }
-
-  static std::vector<Midi> sorted(std::vector<Midi> messages) {
-    std::sort(messages.begin(), messages.end(), [](const Midi& a, const Midi& b) {
-      return std::tie(a.frame, a.bus, a.status, a.data1, a.data2) <
-             std::tie(b.frame, b.bus, b.status, b.data1, b.data2);
-    });
-    return messages;
-  }
-
-  static double numberIn(const std::string& line, const std::string& key) {
-    const size_t at = line.find("\"" + key + "\":");
-    return at == std::string::npos ? -1
-                                   : std::atof(line.c_str() + at + key.size() + 3);
-  }
-
-  // The last line the editor printed for `step`; empty when it is not there.
-  std::string lineOf(const std::string& step) const {
-    std::string text;
-    if (std::FILE* file = std::fopen(host_.log.c_str(), "rb")) {
-      char chunk[4096];
-      size_t got = 0;
-      while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) text.append(chunk, got);
-      std::fclose(file);
-    }
-    const size_t at = text.rfind("{\"editor\":\"" + step + "\"");
-    if (at == std::string::npos) return {};
-    const size_t end = text.find('\n', at);
-    return end == std::string::npos ? std::string() : text.substr(at, end - at);
-  }
-
-  void waitUntil(const std::function<bool()>& done, double seconds) {
-    const auto start = Clock::now();
-    while (!done() && secondsSince(start) < seconds) host_.pump(0.01);
-  }
-
-  // The line of `step` as soon as the editor prints it; empty after `seconds`.
-  // Every step prints a line of its own once.
-  std::string waitFor(const std::string& step, double seconds) {
-    std::string line;
-    waitUntil([&] { return !(line = lineOf(step)).empty(); }, seconds);
-    return line;
-  }
-
-  const PortHost& host_;
   PortInstance a_;
+};
+
+// #############################################################################
+// The editor of an instance that keeps it.
+class StayChecks : private Checks {
+ public:
+  explicit StayChecks(const PortHost& host) : Checks(host) {}
+
+  void run() {
+    checkUntouched();
+    if (!checkFirstView()) return;
+    PortInstance b(host_);
+    if (!start(b)) return;
+    checkRemote("staysRemote", b);
+    checkViews(b);
+    checkUnanswered(b);
+    checkRestart(b);
+    checkEnd(b);
+  }
+
+  // Starts an editor without a view and waits for the end.
+  void hang() {
+    if (!checkFirstView()) return;
+    PortInstance b(host_);
+    if (!start(b)) return;
+    report("staysHangs", true, "\"pid\":" + std::to_string(pid_));
+    for (;;) host_.pump(1);
+  }
+
+ private:
+  // ...........................................................................
+  // An instance nobody changed starts no editor by itself: neither with a scan nor
+  // with a new track.
+  void checkUntouched() {
+    PortInstance fresh(host_);
+    fresh.start(128);
+    host_.pump(1.5);
+    report("staysUntouched", countOf("welcome") == 0, "");
+  }
+
+  // ...........................................................................
+  // The first view starts the editor; it plays on when the view has gone. Keeps the
+  // state with the graph it made.
+  bool checkFirstView() {
+    PortInstance a(host_);
+    a.start(128);
+    const size_t before = countOf("welcome");
+    IPtr<IPlugView> view = owned(a.controller()->createView(ViewType::kEditor));
+    const bool isShown = view && host_.attach(view);
+    const std::string welcome = waitForCount("welcome", before + 1, 10);
+    a.order(8, 1);
+    const bool isEdited = !waitFor("edited", 5).empty();
+    host_.pump(0.3);
+    state_ = a.state();
+    host_.detach();
+    view = nullptr;
+    host_.pump(0.3);
+    const size_t answers = answersOf(a, 10);
+    const bool ok = isShown && isEdited && numberIn(welcome, "stays") == 1 &&
+                    contains(state_, "\"document\"") && answers == 20 &&
+                    countOf("welcome") == before + 1;
+    report("staysFirstView", ok,
+           "\"answersWithoutView\":" + std::to_string(answers) + ",\"edited\":" +
+               truth(isEdited));
+    return ok;
+  }
+
+  // ...........................................................................
+  // A project with a graph of an editor is loaded and the instance set active: the
+  // editor says hello within five seconds, and nobody opened a view.
+  bool start(PortInstance& b) {
+    const size_t before = countOf("welcome");
+    const bool isSet = b.isValid() && b.setState(state_);
+    host_.pump(0.5);
+    const bool isEarly = countOf("welcome") > before;
+    const auto since = Clock::now();
+    b.start(128);
+    const std::string welcome = waitForCount("welcome", before + 1, 5);
+    const double seconds = secondsSince(since);
+    pid_ = static_cast<int64>(numberIn(welcome, "pid"));
+    const bool ok = isSet && !isEarly && !welcome.empty() && numberIn(welcome, "stays") == 1;
+    report("staysStarted", ok, "\"seconds\":" + std::to_string(seconds));
+    return ok;
+  }
+
+  // ...........................................................................
+  // Notes at the second input are answered.
+  void checkRemote(const std::string& check, PortInstance& b) {
+    const size_t answers = answersOf(b, 50);
+    report(check, answers == 100, "\"answers\":" + std::to_string(answers));
+  }
+
+  // The answers to `count` notes and their ends, 10 ms apart.
+  size_t answersOf(PortInstance& b, int count) {
+    b.take();
+    b.send(notes(b.soon(), count));
+    host_.pump(count * 0.01 + 0.5);
+    return b.take().size();
+  }
+
+  // `count` notes with their ends, one every 480 frames.
+  static std::vector<Midi> notes(int64 from, int count) {
+    std::vector<Midi> notes;
+    for (int i = 0; i < count; ++i) {
+      const int32 key = i % 128;
+      const int32 channel = i / 128 % 15;
+      notes.push_back({from + i * 480, kRemote, 0x90 | channel, key, 100});
+      notes.push_back({from + i * 480 + 240, kRemote, 0x80 | channel, key, 0});
+    }
+    return notes;
+  }
+
+  // ...........................................................................
+  // Ten views open and close on the running editor while notes go: none is lost,
+  // none hangs, and it is the same editor all the time.
+  void checkViews(PortInstance& b) {
+    const size_t before = countOf("welcome");
+    constexpr int kNotes = 500;
+    b.take();
+    b.send(notes(b.soon(), kNotes));
+    int shown = 0;
+    double longest = 0;
+    for (int i = 0; i < 10; ++i) {
+      IPtr<IPlugView> view = owned(b.controller()->createView(ViewType::kEditor));
+      if (view && host_.attach(view)) ++shown;
+      host_.pump(0.2);
+      const auto start = Clock::now();
+      host_.detach();
+      longest = std::max(longest, secondsSince(start));
+      view = nullptr;
+      host_.pump(0.2);
+    }
+    host_.pump(kNotes * 0.01 + 0.5 - 10 * 0.4);
+    std::map<std::pair<int32, int32>, int> open;
+    size_t answers = 0;
+    for (const Midi& m : b.take()) {
+      ++answers;
+      open[{m.bus, m.data1}] += (m.status & 0xF0) == 0x90 ? 1 : -1;
+    }
+    const bool isClosed = std::all_of(open.begin(), open.end(),
+                                      [](const auto& entry) { return entry.second == 0; });
+    report("staysViews",
+           shown == 10 && answers == 2 * kNotes && isClosed &&
+               countOf("welcome") == before && host_.isRunning(pid_),
+           "\"answers\":" + std::to_string(answers) + ",\"closed\":" +
+               truth(isClosed) + ",\"restarts\":" +
+               std::to_string(countOf("welcome") - before) + ",\"longestCloseMs\":" +
+               std::to_string(static_cast<int>(longest * 1000)));
+  }
+
+  // ...........................................................................
+  // An editor that does not leave the window of a view is started again.
+  void checkUnanswered(PortInstance& b) {
+    if (!host_.sharesWindows) return;
+    const size_t before = countOf("welcome");
+    b.order(9, 1);
+    waitFor("silent", 5);
+    IPtr<IPlugView> view = owned(b.controller()->createView(ViewType::kEditor));
+    const bool isShown = view && host_.attach(view);
+    host_.pump(0.2);
+    host_.detach();
+    view = nullptr;
+    const std::string welcome = waitForCount("welcome", before + 1, 5);
+    const bool isOther = numberIn(welcome, "pid") != static_cast<double>(pid_);
+    const bool isGone = !host_.isRunning(pid_);
+    if (!welcome.empty()) pid_ = static_cast<int64>(numberIn(welcome, "pid"));
+    report("staysUnanswered", isShown && !welcome.empty() && isOther && isGone, "");
+  }
+
+  // ...........................................................................
+  // The editor ends by itself: its notes end, and it is back within three seconds.
+  void checkRestart(PortInstance& b) {
+    b.take();
+    const size_t before = countOf("welcome");
+    const size_t holding = countOf("holds");
+    b.order(5, 1);
+    waitForCount("holds", holding + 1, 5);
+    host_.pump(0.3);
+    const std::vector<Midi> held = b.take();
+    const auto start = Clock::now();
+    b.order(6, 1);
+    const std::string welcome = waitForCount("welcome", before + 1, 5);
+    const double seconds = secondsSince(start);
+    const std::vector<Midi> ended = b.take();
+    const bool isEnded =
+        held.size() == 3 && ended.size() == 3 &&
+        std::all_of(ended.begin(), ended.end(),
+                    [](const Midi& m) { return (m.status & 0xF0) == 0x80; });
+    if (!welcome.empty()) pid_ = static_cast<int64>(numberIn(welcome, "pid"));
+    host_.pump(0.2);
+    const size_t answers = answersOf(b, 10);
+    reportMidi("staysRestart",
+               !welcome.empty() && seconds < 3 && isEnded && answers == 20,
+               "\"seconds\":" + std::to_string(seconds) + ",\"answers\":" +
+                   std::to_string(answers),
+               ended, held);
+  }
+
+  // ...........................................................................
+  // The editor lives through an instance that is switched off and on, and ends with
+  // it.
+  void checkEnd(PortInstance& b) {
+    const size_t before = countOf("welcome");
+    b.stop();
+    host_.pump(0.5);
+    const bool isKept = host_.isRunning(pid_);
+    b.start(128);
+    host_.pump(0.5);
+    const size_t answers = answersOf(b, 10);
+    const bool isSame = countOf("welcome") == before && isKept && answers == 20;
+    b.end();
+    const auto start = Clock::now();
+    waitUntil([&] { return !host_.isRunning(pid_); }, 3);
+    report("staysEnd", isSame && !host_.isRunning(pid_),
+           "\"keptWhileOff\":" + truth(isSame) + ",\"seconds\":" +
+               std::to_string(secondsSince(start)));
+  }
+
+  std::vector<char> state_;
+  // The process of the editor.
+  int64 pid_ = 0;
 };
 
 }  // namespace
 
 // #############################################################################
 void checkPorts(const PortHost& host) { PortChecks(host).run(); }
+
+// #############################################################################
+void checkStays(const PortHost& host) { StayChecks(host).run(); }
+
+// #############################################################################
+void hangWithEditor(const PortHost& host) { StayChecks(host).hang(); }

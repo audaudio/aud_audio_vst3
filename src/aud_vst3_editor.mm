@@ -26,9 +26,12 @@
 // The editor copies every frame of each hidden FlutterView into IOSurfaces
 // it shares over Mach, and the plugin's view shows them as layer contents.
 //
-// The editor stays warm for 10 s after its last view closes; a crashed or
-// hung editor is restarted while a view is open, at most every 2 s and five
-// times in a row without a hello. Gestures a closed view or a lost editor
+// The editor stays warm for 10 s after its last view closes. With
+// "editorLifetime": "instance" in plugin.json it stays as long as an instance
+// lives that had a view, or that became active with a graph an editor made: that
+// one gets its welcome without a view, and a view comes and goes on the running
+// editor. A crashed or hung editor is restarted while a view is open or an
+// instance keeps it, at most every 2 s and five times in a row without a hello. Gestures a closed view or a lost editor
 // left open are ended in the DAW. Nothing here waits for the editor
 // process: the socket's outbox is bounded, Mach sends time out at once. The
 // editor quits when the socket ends or the DAW process exits.
@@ -137,6 +140,7 @@ std::string editorExecutable(const std::string& name) {
 }  // namespace
 
 class EditorView;
+class HostedEditor;
 
 // #############################################################################
 // The editor process and its two channels; all of it runs on the DAW's UI
@@ -167,12 +171,23 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
   // ...........................................................................
   // Adds `view` of `plugin` and shows it in the editor, which it starts
   // when none runs.
-  void attach(Plugin* plugin, EditorView* view);
+  void attach(Plugin* plugin, HostedEditor* hosted, EditorView* view);
 
   // ...........................................................................
   // Takes `view` of `plugin` away: the editor hides it, and quits after
-  // kWarmSeconds without a view.
+  // kWarmSeconds without a view or an instance that keeps it.
   void detach(Plugin* plugin, EditorView* view);
+
+  // ...........................................................................
+  // Keeps the editor for `plugin` while it lives, and starts it when none runs.
+  void keep(Plugin* plugin, HostedEditor* hosted);
+
+  // ...........................................................................
+  // Whether the editor shows `plugin` or stays for it without a view.
+  bool serves(const Plugin* plugin) const {
+    const auto it = clients_.find(plugin->instance());
+    return ready_ && it != clients_.end() && it->second.isNeeded();
+  }
 
   // ...........................................................................
   // The plugin instance is gone.
@@ -182,6 +197,7 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
     clients_.erase(it);
     if (surfaces_ != nullptr) surfaces_->drop(plugin->instance());
     send(plugin->instance(), message("remove"));
+    if (!isNeeded()) stopLater();
   }
 
   // ...........................................................................
@@ -199,14 +215,17 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
     if (surfaces_ != nullptr) surfaces_->release(instance, index, generation);
   }
 
-  // ...........................................................................
-  // Whether the editor said hello and takes messages.
-  bool ready() const { return ready_; }
-
  private:
   struct Client {
     Plugin* plugin = nullptr;
+    HostedEditor* hosted = nullptr;
     EditorView* view = nullptr;
+    // Whether the editor stays for it without a view, and whether the one that
+    // runs has its welcome.
+    bool keeps = false;
+    bool isWelcome = false;
+
+    bool isNeeded() const { return view != nullptr || keeps; }
   };
 
   bool anyView() const {
@@ -216,6 +235,13 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
     return false;
   }
 
+  bool isNeeded() const {
+    return std::any_of(clients_.begin(), clients_.end(),
+                       [](const auto& entry) { return entry.second.isNeeded(); });
+  }
+
+  void start(Client& client);
+  void stopLater();
   void ensureProcess(Plugin* plugin);
   bool spawn(Plugin* plugin);
   void stopProcess();
@@ -254,17 +280,52 @@ class EditorHost : public std::enable_shared_from_this<EditorHost> {
 };
 
 // #############################################################################
-// What a plugin instance keeps: its host.
-class HostedEditor : public EditorState {
+// What a plugin instance keeps: its host. It tells the editor what the DAW
+// changes, with a view and without one.
+class HostedEditor : public EditorState, public PluginObserver {
  public:
   // ...........................................................................
   // Keeps `host` for `plugin`.
   HostedEditor(Plugin* plugin, std::shared_ptr<EditorHost> host)
-      : plugin_(plugin), host_(std::move(host)) {}
+      : plugin_(plugin), host_(std::move(host)) {
+    plugin_->addObserver(this);
+  }
 
   // ...........................................................................
   // Takes the plugin instance out of its host.
-  ~HostedEditor() override { host_->remove(plugin_); }
+  ~HostedEditor() override {
+    plugin_->removeObserver(this);
+    host_->remove(plugin_);
+  }
+
+  // ...........................................................................
+  // The one of `plugin`, which it gets with the first call.
+  static std::shared_ptr<HostedEditor> of(Plugin* plugin) {
+    auto& state = plugin->editorState();
+    auto hosted = std::dynamic_pointer_cast<HostedEditor>(state);
+    if (hosted == nullptr) {
+      hosted = std::make_shared<HostedEditor>(plugin, EditorHost::shared());
+      state = hosted;
+    }
+    return hosted;
+  }
+
+  // ###########################################################################
+  // PluginObserver
+
+  void paramChanged(uint32_t id, double normalized) override {
+    if (!host_->serves(plugin_)) return;
+    if (auto json = paramMessage(*plugin_, id, normalized)) {
+      host_->send(plugin_->instance(), std::move(*json));
+    }
+  }
+
+  void presetChanged(uint32_t index) override {
+    if (host_->serves(plugin_)) host_->send(plugin_->instance(), presetMessage(index));
+  }
+
+  // ###########################################################################
+  // The host
 
   // ...........................................................................
   // The host of the plugin instance.
@@ -277,10 +338,10 @@ class HostedEditor : public EditorState {
 
 // #############################################################################
 // The plugin's view: shows the editor's frames and forwards its input.
-class EditorView : public CPluginView, public ViewDelegate, public PluginObserver {
+class EditorView : public CPluginView, public ViewDelegate {
  public:
   // ...........................................................................
-  // Creates the view of `plugin`, which it holds and observes.
+  // Creates the view of `plugin`, which it holds.
   explicit EditorView(Plugin* plugin) : CPluginView(nullptr), plugin_(plugin) {
     const Settings& settings = plugin_->settings();
     ViewRect size(0, 0, static_cast<int32>(settings.editorWidth),
@@ -289,13 +350,11 @@ class EditorView : public CPluginView, public ViewDelegate, public PluginObserve
     // The view holds the plugin, as the SDK's EditorView holds its
     // controller: a DAW may release the plugin before the view.
     plugin_->addRef();
-    plugin_->addObserver(this);
   }
 
   // ...........................................................................
   // Tears the view down and lets the plugin go.
   ~EditorView() override {
-    plugin_->removeObserver(this);
     teardown();
     plugin_->release();
   }
@@ -327,14 +386,9 @@ class EditorView : public CPluginView, public ViewDelegate, public PluginObserve
     [root addSublayer:surfaceLayer_];
     [parentView addSubview:view_];
     observeWindow(parentView.window);
-    auto& state = plugin_->editorState();
-    auto hosted = std::dynamic_pointer_cast<HostedEditor>(state);
-    if (hosted == nullptr) {
-      hosted = std::make_shared<HostedEditor>(plugin_, EditorHost::shared());
-      state = hosted;
-    }
+    const auto hosted = HostedEditor::of(plugin_);
     host_ = hosted->host();
-    host_->attach(plugin_, this);
+    host_->attach(plugin_, hosted.get(), this);
     return CPluginView::attached(parent, type);
   }
 
@@ -611,26 +665,6 @@ class EditorView : public CPluginView, public ViewDelegate, public PluginObserve
   void cursorUpdate(NSView*, NSEvent*) override { [cursorOf(cursorKind_) set]; }
 
   // ###########################################################################
-  // PluginObserver
-
-  void paramChanged(uint32_t id, double normalized) override {
-    if (host_ == nullptr || !host_->ready()) return;
-    const ParamMapping* m = plugin_->mapping(id);
-    if (m == nullptr) return;
-    aud::Json json = message("param");
-    json.set("id", number(id));
-    json.set("value", number(m->toPlain(normalized)));
-    host_->send(plugin_->instance(), json);
-  }
-
-  void presetChanged(uint32_t index) override {
-    if (host_ == nullptr || !host_->ready()) return;
-    aud::Json json = message("preset");
-    json.set("index", number(index));
-    host_->send(plugin_->instance(), json);
-  }
-
-  // ###########################################################################
   // FUnknown
 
   OBJ_METHODS(EditorView, CPluginView)
@@ -721,18 +755,37 @@ class EditorView : public CPluginView, public ViewDelegate, public PluginObserve
 // EditorHost
 
 // .............................................................................
-void EditorHost::attach(Plugin* plugin, EditorView* view) {
+void EditorHost::attach(Plugin* plugin, HostedEditor* hosted, EditorView* view) {
   Client& client = clients_[plugin->instance()];
   client.plugin = plugin;
+  client.hosted = hosted;
   client.view = view;
+  // From the first view on the editor stays, if it is one that does.
+  client.keeps = client.keeps || plugin->settings().keepsEditor;
+  startTimer();
+  start(client);
+}
+
+// .............................................................................
+void EditorHost::keep(Plugin* plugin, HostedEditor* hosted) {
+  Client& client = clients_[plugin->instance()];
+  if (client.keeps) return;
+  client.plugin = plugin;
+  client.hosted = hosted;
+  client.keeps = true;
+  start(client);
+}
+
+// Starts the editor for a client that needs it now, or tells the running one.
+void EditorHost::start(Client& client) {
+  // Nobody stops it any more.
   ++detachCount_;
   failedStarts_ = 0;
-  startTimer();
   if (pid_ <= 0) {
-    ensureProcess(plugin);
+    ensureProcess(client.plugin);
     return;
   }
-  if (ready_) open(plugin->instance());
+  if (ready_) open(client.plugin->instance());
 }
 
 // .............................................................................
@@ -740,24 +793,29 @@ void EditorHost::detach(Plugin* plugin, EditorView* view) {
   const auto it = clients_.find(plugin->instance());
   if (it == clients_.end() || it->second.view != view) return;
   it->second.view = nullptr;
-  plugin->hideEditor();
+  // An editor that stays plays on with the clock of the graph.
+  if (!it->second.keeps) plugin->hideEditor();
   if (!anyView()) stopTimer();
   if (!ready_) {
-    if (!anyView()) stopProcess();
+    if (!isNeeded()) stopProcess();
     return;
   }
   send(plugin->instance(), message("hide"));
   aud::Json place = view->place();
   place.set("visible", aud::Json::ofBool(false));
   send(plugin->instance(), place);
-  if (anyView()) return;
+  if (!isNeeded()) stopLater();
+}
+
+// Stops the editor in kWarmSeconds, unless somebody needs it until then.
+void EditorHost::stopLater() {
   const uint64_t count = ++detachCount_;
   std::weak_ptr<EditorHost> weak = shared_from_this();
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                static_cast<int64_t>(kWarmSeconds * 1e9)),
                  dispatch_get_main_queue(), ^{
                    auto self = weak.lock();
-                   if (self != nullptr && !self->anyView() &&
+                   if (self != nullptr && !self->isNeeded() &&
                        self->detachCount_ == count) {
                      self->stopProcess();
                    }
@@ -765,20 +823,23 @@ void EditorHost::detach(Plugin* plugin, EditorView* view) {
 }
 
 // Sends the instance's welcome, which makes the editor show a view for it,
-// then its place.
+// then its place. An editor that stays gets its welcome once: later views come
+// with a place alone, and before the first one there is no place.
 void EditorHost::open(uint32_t instance) {
   const auto it = clients_.find(instance);
-  if (it == clients_.end() || it->second.view == nullptr) return;
-  Plugin* plugin = it->second.plugin;
-  aud::Json welcome = welcomeOf(*plugin);
-  const aud::Json place = it->second.view->place();
-  for (const char* key : {"width", "height", "scale"}) {
-    const aud::Json* value = place.find(key);
-    welcome.set(key, number(value != nullptr ? value->number : 0));
+  if (it == clients_.end() || !it->second.isNeeded()) return;
+  Client& client = it->second;
+  Plugin* plugin = client.plugin;
+  std::optional<aud::Json> place;
+  if (client.view != nullptr) place = client.view->place();
+  if (!client.keeps || !client.isWelcome) {
+    send(instance, welcomeOf(*plugin, place ? &*place : nullptr));
+    client.isWelcome = true;
   }
-  send(instance, welcome);
-  send(instance, place);
-  send(instance, message("show"));
+  if (place) {
+    send(instance, *place);
+    send(instance, message("show"));
+  }
   std::weak_ptr<EditorHost> weak = shared_from_this();
   plugin->connectEditor(
       this, version_,
@@ -992,8 +1053,8 @@ void EditorHost::connectionLost(uint64_t connection) {
   if (pid_ > 0) killLater(pid_);
 }
 
-// A new editor for the open views, at most every 2 s, and not after five
-// starts in a row that never said hello.
+// A new editor for the open views and the instances that keep one, at most every
+// 2 s, and not after five starts in a row that never said hello.
 void EditorHost::scheduleRestart() {
   if (failedStarts_ >= kMaxFailedStarts) {
     logError("The editor gave up after five starts without a hello");
@@ -1006,7 +1067,7 @@ void EditorHost::scheduleRestart() {
     auto self = weak.lock();
     if (self == nullptr || self->pid_ > 0) return;
     for (const auto& entry : self->clients_) {
-      if (entry.second.view == nullptr) continue;
+      if (!entry.second.isNeeded()) continue;
       self->lastRestart_ = nowNs();
       self->ensureProcess(entry.second.plugin);
       return;
@@ -1024,12 +1085,15 @@ void EditorHost::exited(pid_t pid, int status) {
   disconnectInstances();
   if (server_ != nullptr && connection_ != 0) server_->disconnect(connection_);
   connection_ = 0;
-  // A crashed editor of an open view comes back.
-  if (anyView()) scheduleRestart();
+  // A crashed editor of an open view, or of an instance that keeps it, comes back.
+  if (isNeeded()) scheduleRestart();
 }
 
 void EditorHost::disconnectInstances() {
-  for (const auto& entry : clients_) entry.second.plugin->disconnectEditor(this);
+  for (auto& entry : clients_) {
+    entry.second.isWelcome = false;
+    entry.second.plugin->disconnectEditor(this);
+  }
 }
 
 void EditorHost::handle(const aud::Json& json, uint64_t connection) {
@@ -1054,9 +1118,7 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
     version_ = integerIn(json, "version", 0, std::numeric_limits<int32_t>::max())
                    .value_or(0);
     logInfo("The editor said hello");
-    for (const auto& entry : clients_) {
-      if (entry.second.view != nullptr) open(entry.first);
-    }
+    for (const auto& entry : clients_) open(entry.first);
     return;
   }
   if (!ready_ || connection != connection_) return;
@@ -1071,7 +1133,7 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
   if (kind == "selectPreset") {
     const std::optional<int64_t> index = integerIn(
         json, "index", 0, static_cast<int64_t>(plugin->settings().presets.size()) - 1);
-    if (index) plugin->selectPreset(static_cast<uint32_t>(*index), view);
+    if (index) plugin->selectPreset(static_cast<uint32_t>(*index), it->second.hosted);
     return;
   }
   if (kind == "command" || kind == "gesture") {
@@ -1107,7 +1169,7 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
     // Clamped before it becomes a float, which cannot hold every number.
     const double plain =
         std::min<double>(m->max, std::max<double>(m->min, value->number));
-    plugin->edit(param->id, m->toNormalized(static_cast<float>(plain)), view);
+    plugin->edit(param->id, m->toNormalized(static_cast<float>(plain)), it->second.hosted);
     return;
   }
   if (kind == "cursor") {
@@ -1119,5 +1181,11 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
 
 // #############################################################################
 IPlugView* createEditorView(Plugin* plugin) { return new EditorView(plugin); }
+
+// #############################################################################
+void keepEditor(Plugin* plugin) {
+  const auto hosted = HostedEditor::of(plugin);
+  hosted->host()->keep(plugin, hosted.get());
+}
 
 }  // namespace aud_vst3

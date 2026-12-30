@@ -16,6 +16,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <map>
 #else
 #include <dispatch/dispatch.h>
 #endif
@@ -36,9 +37,19 @@ int holders = 0;
 ATOM windowClass = 0;
 // The window as the other threads see it.
 std::atomic<HWND> postWindow{nullptr};
+// What the timers call, by their ids (UI thread).
+std::map<UINT_PTR, void (*)(void*)> timers;
 
 LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam,
                             LPARAM lParam) {
+  if (message == WM_TIMER) {
+    // The id of a timer is its context.
+    const auto timer = timers.find(wParam);
+    // It may stop itself in the call.
+    void (*const tick)(void*) = timer != timers.end() ? timer->second : nullptr;
+    if (tick != nullptr) tick(reinterpret_cast<void*>(wParam));
+    return 0;
+  }
   if (message == kTaskMessage) {
     reinterpret_cast<void (*)(void*)>(wParam)(reinterpret_cast<void*>(lParam));
     return 0;
@@ -98,6 +109,21 @@ bool runOnUiThread(void (*task)(void*), void* context) {
   return target != nullptr &&
          PostMessageW(target, kTaskMessage, reinterpret_cast<WPARAM>(task),
                       reinterpret_cast<LPARAM>(context)) != 0;
+}
+
+// .............................................................................
+void startUiTimer(unsigned milliseconds, void (*tick)(void*), void* context) {
+  const auto id = reinterpret_cast<UINT_PTR>(context);
+  timers[id] = tick;
+  SetTimer(window, id, milliseconds, nullptr);
+}
+
+// .............................................................................
+void stopUiTimer(void* context) {
+  const auto id = reinterpret_cast<UINT_PTR>(context);
+  KillTimer(window, id);
+  // A message of it that waits already finds nothing.
+  timers.erase(id);
 }
 
 #else

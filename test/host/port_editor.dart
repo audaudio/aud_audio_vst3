@@ -22,6 +22,8 @@
 // - 5: holds a note at the outputs 1, 30 and 64
 // - 6: ends without a word
 // - 7: prints what it heard and what got lost
+// - 8: changes the graph, so that the state has one of an editor
+// - 9: does not answer any more when a view goes
 
 // ignore_for_file: avoid_print
 
@@ -62,6 +64,7 @@ class _Editor {
   int _position = 0;
   int _heard = 0;
   AudShellMidiStatus? _status;
+  bool _answersHide = true;
 
   void run() => _client.messages.listen(_receive, onDone: () => exit(0));
 
@@ -74,12 +77,16 @@ class _Editor {
           'version': message.version,
           'ports': _ports,
           'remote': message.hasRemoteInput ? 1 : 0,
+          'stays': message.editorStays ? 1 : 0,
+          'pid': pid,
         });
         _name('Part');
       case AudShellTransport():
         _position = message.samplePosition;
       case AudShellRemoteMidi():
         message.events.forEach(_answer);
+      case AudShellHide():
+        if (_answersHide) _client.send(AudShellHidden(instance: _instance));
       case AudShellMidiStatus():
         _status = message;
       default:
@@ -162,6 +169,25 @@ class _Editor {
             'remoteLost': _status?.remoteLost ?? 0,
           });
         });
+      case 8:
+        _client.send(
+          AudShellGraph(const {
+            'kind': 'edit',
+            'id': 1,
+            'edits': [
+              {
+                'op': 'param',
+                'node': 'filter',
+                'param': 'cutoff',
+                'value': 900,
+              },
+            ],
+          }, instance: _instance),
+        );
+        _report('edited');
+      case 9:
+        _answersHide = false;
+        _report('silent');
     }
   }
 }

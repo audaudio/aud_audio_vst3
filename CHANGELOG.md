@@ -7,6 +7,10 @@
 - Add a trial plugin for MIDI ports in a DAW
 - Add named MIDI outputs and a second MIDI input
 
+### Changed
+
+- Keep the editor of an instance without a view
+
 ## 1.1.2 - 2026-12-27
 
 ### Changed

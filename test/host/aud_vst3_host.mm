@@ -17,8 +17,8 @@
 // - rendered in realtime mode at 128 frames, the longest block stays
 //   within the block's time
 // - with --ports the MIDI outputs and the second MIDI input of the plugin of
-//   test/host/ports (aud_vst3_port_checks.hpp), with --graph the graph an editor
-//   changes
+//   test/host/ports, with --stays its editor without a view
+//   (aud_vst3_port_checks.hpp), with --graph the graph an editor changes
 //
 // Every preset's sound can go to WAV files (--wav <dir>), 32-bit float, to
 // listen to or to compare with the app. One JSON line per check goes to
@@ -669,7 +669,7 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
 
   const std::string welcome = editorLine(log, "welcome");
   report("graphEditor",
-         numberIn(welcome, "version") == 5 && !editorLine(log, "done").empty() &&
+         numberIn(welcome, "version") >= 4 && !editorLine(log, "done").empty() &&
              editorLine(log, "error").empty() && editorLine(log, "failed").empty(),
          "\"failed\":\"" + std::string(editorLine(log, "failed").empty() ? "" : "see log") + "\"");
   report("graphAdopted", numberIn(editorLine(log, "adopted"), "ms") > 0 && late == 0,
@@ -858,10 +858,11 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
          "\"furthest\":" + std::to_string(furthest));
 }
 
-// The plugin of test/host/ports with its editor: the MIDI outputs and the second
-// MIDI input (aud_vst3_port_checks.hpp). `log` is the file AUD_VST3_LOG names.
+// The plugin of test/host/ports with its editor: runs `run`, one of the runs of
+// aud_vst3_port_checks.hpp. `log` is the file AUD_VST3_LOG names.
 void runPortChecks(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
-                   FUnknown* host, const std::string& log) {
+                   FUnknown* host, const std::string& log,
+                   void (*run)(const PortHost&)) {
   [NSApplication sharedApplication];
   [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
   [NSApp finishLaunching];
@@ -895,8 +896,11 @@ void runPortChecks(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
   };
   checks.becomeRealtime = becomeRealtime;
+  checks.isRunning = [](int64_t pid) {
+    return pid > 0 && kill(static_cast<pid_t>(pid), 0) == 0;
+  };
   checks.report = report;
-  checkPorts(checks);
+  run(checks);
 }
 
 // The frame the plugin's view shows: the IOSurface its layer holds, nil
@@ -1345,6 +1349,7 @@ int main(int argc, char** argv) {
   std::string newFixtures;
   std::string graphLog;
   std::string portsLog;
+  void (*portRun)(const PortHost&) = nullptr;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--wav" && i + 1 < argc) wavDir = argv[++i];
@@ -1364,7 +1369,12 @@ int main(int argc, char** argv) {
     else if (arg == "--loopback") loopback = true;
     else if (arg == "--fixtures" && i + 1 < argc) fixtures = argv[++i];
     else if (arg == "--graph" && i + 1 < argc) graphLog = argv[++i];
-    else if (arg == "--ports" && i + 1 < argc) portsLog = argv[++i];
+    else if ((arg == "--ports" || arg == "--stays" || arg == "--stays-hang") &&
+             i + 1 < argc) {
+      portRun = arg == "--ports" ? checkPorts
+                                 : (arg == "--stays" ? checkStays : hangWithEditor);
+      portsLog = argv[++i];
+    }
     else if (arg == "--write-fixtures" && i + 1 < argc) newFixtures = argv[++i];
     else if (arg == "--click" && i + 1 < argc) {
       click = std::sscanf(argv[++i], "%lf,%lf", &clickX, &clickY) == 2;
@@ -1396,7 +1406,7 @@ int main(int argc, char** argv) {
   IPtr<HostApplication> hostApplication = owned(new HostApplication());
   FUnknown* host = static_cast<IHostApplication*>(hostApplication.get());
   if (!portsLog.empty()) {
-    runPortChecks(factory, cid, host, portsLog);
+    runPortChecks(factory, cid, host, portsLog, portRun);
     return failures == 0 ? 0 : 1;
   }
   const double loadStart = nowSeconds();

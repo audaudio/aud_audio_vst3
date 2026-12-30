@@ -163,7 +163,8 @@ Future<void> main() async {
 - Without `editor` in `plugin.json` the plugin shows the DAW's generic
   view
 - The test host (`host.js`), the RealtimeSanitizer and `--editor` are
-  macOS only; on Windows `host.js` runs `--ports` alone
+  macOS only; on Windows `host.js` runs `--ports` and
+  `--stays` alone
 - A DAW hears of controllers at the second MIDI input through `IMidiMapping`;
   `IMidiMapping2` is not answered
 
@@ -236,6 +237,9 @@ Future<void> main() async {
   outputs, plays them at their frames and answers the second input; what one
   platform checks the other does too (`test/host/aud_vst3_port_checks.hpp`). It
   also measures the way from the second input to the editor and back.
+- `host.js --stays` runs the same plugin with an editor that stays: it starts
+  without a view for a project that has its graph, plays on while views come and go,
+  comes back after a crash and ends with the instance and with the host.
 - The trial plugin (`test/trial`, `scripts/trial.js`): no part of the shell, but a
   plugin that writes down what a DAW does with 64 MIDI outputs, two further MIDI
   inputs and up to 64 audio inputs, in `AudPortTrial.log` in the home folder.
@@ -255,6 +259,10 @@ Future<void> main() async {
   0.1 s, and ends the notes the editor holds when the editor ends. Plugin
   and editor log visibility changes, late frames and stalls to the unified
   log; `AUD_VST3_LOG=<file>` collects their lines in a test.
+- An editor that stays (`"editorLifetime": "instance"`): it belongs to its instance
+  and not to a view. It starts with the first view, or with `setActive` when the state
+  holds a graph an editor made, and ends with `terminate`. On Windows a view that
+  goes waits 300 ms at most until the editor has left its window (`hide`, `hidden`).
 - Windows (ticket 38, decisions plugin-008 and plugin-009): the bundle is
   an x86-64 DLL in `Contents\x86_64-win`, built by the clang++ of Visual
   Studio against the static C++ runtime; it exports only `GetPluginFactory`,
@@ -263,8 +271,8 @@ Future<void> main() async {
   finds content and editor through `containing-folder:<path>` of
   `plugin.json`. The editor is an executable (`editor`:
   `containing-folder:<exe>`) the plugin starts with `--plugin-editor
-  --socket <path> --token <hex> --instance <n> --parent <window>` for every
-  open view, in a job object: it makes its Flutter view a child of the
+  --socket <path> --token <hex> --instance <n> --parent <window>` for an
+  instance with an open view, or with `--parent 0` for one that stays, in a job object: it makes its Flutter view a child of the
   plugin's window and talks over a Unix domain socket in `%TEMP%`
   (`src/aud_vst3_editor_win.cpp`). The logs go to the debugger's output
   (`OutputDebugString`).
@@ -272,7 +280,7 @@ Future<void> main() async {
 ## Status
 
 Before 1.0 - the API may change between minor versions. The shell
-protocol is at version 5.
+protocol is at version 6.
 
 ## Contributing
 
@@ -315,7 +323,7 @@ of Visual Studio (component "C++ Clang compiler for Windows");
 `build-plugin.js --install` copies the bundle into
 `%LOCALAPPDATA%\Programs\Common\VST3`, which REAPER and Cubase scan.
 `build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
-`trial.js`, `host.js --ports` and `vendor-vst3sdk.js` run there.
+`trial.js`, `host.js --ports`, `host.js --stays` and `vendor-vst3sdk.js` run there.
 
 ## License
 

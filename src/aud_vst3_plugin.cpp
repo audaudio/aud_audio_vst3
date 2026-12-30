@@ -320,8 +320,20 @@ tresult PLUGIN_API Plugin::terminate() {
 }
 
 tresult PLUGIN_API Plugin::setActive(TBool state) {
-  return engine_ != nullptr && engine_->setActive(state != 0) ? kResultOk
-                                                              : kResultFalse;
+  if (engine_ == nullptr || !engine_->setActive(state != 0)) return kResultFalse;
+  isActive_ = state != 0;
+  keepEditorLater();
+  return kResultOk;
+}
+
+// A project whose graph an editor made plays with it again before anybody opens
+// the window. Not with initialize(), which a DAW calls for a scan as well; every
+// other instance starts its editor with the first view.
+void Plugin::keepEditorLater() {
+  if (!settings_.keepsEditor || settings_.editor.empty()) return;
+  postToUi(alive_, [this] {
+    if (isActive_ && hasEditedState_) keepEditor(this);
+  });
 }
 
 // [control thread] A preset applied: the parameters the DAW sees take its
@@ -455,6 +467,7 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
     logError("The graph of the state does not load, the project keeps it: " +
              error);
   }
+  hasEditedState_ = !restored.document.empty();
   isPresetChosen_ = false;
   if (index >= 0) {
     preset_.store(index);
@@ -504,6 +517,7 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
     postToUi(alive_, [this] { announceNames(); });
   }
   refreshLatency();
+  keepEditorLater();
   return kResultOk;
 }
 
@@ -988,7 +1002,7 @@ void Plugin::removeObserver(PluginObserver* observer) {
 }
 
 // .............................................................................
-void Plugin::editBegin(uint32_t id, const PluginObserver* owner) {
+void Plugin::editBegin(uint32_t id, const void* owner) {
   if (openEdits_[owner].insert(id).second) beginEdit(id);
 }
 
@@ -1002,7 +1016,7 @@ void Plugin::edit(uint32_t id, double normalized, PluginObserver* origin) {
 }
 
 // .............................................................................
-void Plugin::editEnd(uint32_t id, const PluginObserver* owner) {
+void Plugin::editEnd(uint32_t id, const void* owner) {
   const auto it = openEdits_.find(owner);
   if (it == openEdits_.end() || it->second.erase(id) == 0) return;
   if (it->second.empty()) openEdits_.erase(it);
@@ -1010,7 +1024,7 @@ void Plugin::editEnd(uint32_t id, const PluginObserver* owner) {
 }
 
 // .............................................................................
-void Plugin::endEdits(const PluginObserver* owner) {
+void Plugin::endEdits(const void* owner) {
   const auto it = openEdits_.find(owner);
   if (it == openEdits_.end()) return;
   const std::set<uint32_t> ids = it->second;
