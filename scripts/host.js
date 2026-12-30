@@ -15,6 +15,11 @@
 //     whose editor changes the graph while blocks render
 //   node scripts/host.js <bundle.vst3> [--wav <dir>] [--presets n]
 //     [--realtime-seconds s] [--editor s [--snapshot <png>] [--click x,y]]
+//   node scripts/host.js --ports                the plugin of test/host/ports
+//     with 64 outputs and a second input, whose editor test/host/port_editor.dart
+//     names, plays and answers; the checks of test/host/aud_vst3_port_checks.cpp.
+//     On Windows the host is test/host/aud_vst3_host_win.cpp; its message pump
+//     and its window are all it adds to the checks.
 
 'use strict';
 
@@ -26,7 +31,10 @@ const {
   root,
   sdkDir,
   buildDir,
+  windows,
   targetFlags,
+  sdkFlags,
+  forPlatform,
   run,
   hashOf,
   compileAll,
@@ -132,8 +140,96 @@ async function graphPlugin() {
   return build(parseArgs(['--config', config, '--out', out, '--editor', app]));
 }
 
+// The hosting part of the validator's sources for Windows: what loads a
+// module, without the test suite and the validator itself.
+function windowsHostSources() {
+  return fs
+    .readFileSync(path.join(sdkDir, 'VALIDATOR_SOURCES.txt'), 'utf8')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter(forPlatform)
+    .filter(
+      (file) =>
+        !/testsuite\/|hosting\/test\/|samples\/|utility\/testing\.cpp$|main\/moduleinit\.cpp$/.test(file),
+    )
+    .map((file) => path.join(sdkDir, file));
+}
+
+async function buildWindowsHost() {
+  const flags = [
+    ...targetFlags,
+    '-O2',
+    '-DRELEASE=1',
+    '-DSMTG_USE_STDATOMIC_H=1',
+    '-DNOMINMAX',
+    '-D_CRT_SECURE_NO_WARNINGS',
+    ...sdkFlags,
+    '-I',
+    sdkDir,
+  ];
+  const hostDir = path.join(root, 'test', 'host');
+  const headers = headersHash([sdkDir, hostDir]);
+  const objDir = path.join(buildDir, 'host-win');
+  const objects = [
+    ...(await compileAll('clang++', flags, windowsHostSources(), path.join(objDir, 'sdk'), headers)),
+    ...(await compileAll(
+      'clang++',
+      flags,
+      ['aud_vst3_port_checks.cpp', 'aud_vst3_host_win.cpp'].map((file) => path.join(hostDir, file)),
+      path.join(objDir, 'host'),
+      headers,
+    )),
+  ];
+  const binary = path.join(objDir, 'aud_vst3_host_win.exe');
+  run('clang++', [...targetFlags, '-fuse-ld=lld', '-o', binary, ...objects, '-lole32', '-lshell32', '-luser32']);
+  return binary;
+}
+
+// The plugin of test/host/ports with its editor, which Dart compiles into an
+// executable next to the plugin's binary; returns the bundle.
+async function portsPlugin() {
+  if (!windows) {
+    throw new Error('--ports runs on Windows; the Mac host gets the checks with part 2');
+  }
+  const out = path.join(buildDir, 'ports');
+  fs.mkdirSync(out, { recursive: true });
+  const source = path.join(root, 'test', 'host', 'ports');
+  for (const file of ['document.json', 'presets.json']) {
+    fs.copyFileSync(path.join(source, file), path.join(out, file));
+  }
+  const config = JSON.parse(fs.readFileSync(path.join(source, 'plugin.json'), 'utf8'));
+  config.editor = 'bundle:Contents/x86_64-win/PortEditor.exe';
+  const configFile = path.join(out, 'plugin.json');
+  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  const bundle = await build(parseArgs(['--config', configFile, '--out', out]));
+  // dart is a batch file on Windows, which only a shell starts.
+  const editor = path.join(bundle, 'Contents', 'x86_64-win', 'PortEditor.exe');
+  const compiled = spawnSync(
+    'dart',
+    ['compile', 'exe', path.join(root, 'test', 'host', 'port_editor.dart'), '-o', editor]
+      .map((arg) => `"${arg}"`),
+    { stdio: 'inherit', shell: true },
+  );
+  if (compiled.status !== 0) throw new Error('The test editor does not compile');
+  return bundle;
+}
+
 async function main() {
   let args = process.argv.slice(2);
+  if (args[0] === '--ports') {
+    const bundle = await portsPlugin();
+    const log = path.join(buildDir, 'ports', 'editor.log');
+    fs.rmSync(log, { force: true });
+    const result = spawnSync(await buildWindowsHost(), [bundle, '--ports', log], {
+      stdio: 'inherit',
+      env: { ...process.env, AUD_VST3_LOG: log },
+    });
+    if (result.status !== 0 && fs.existsSync(log)) {
+      console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-40).join('\n'));
+    }
+    process.exit(result.status ?? 1);
+  }
   if (args[0] === '--graph') {
     const log = path.join(buildDir, 'graph', 'editor.log');
     const bundle = await graphPlugin();

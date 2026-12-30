@@ -8,13 +8,14 @@
 - Add MIDI outputs that the editor names
 - Add a second MIDI input that reaches the editor
 
-An auxiliary event input named by remoteInput
-A second set of hidden controller parameters for it
-Its notes and controllers go to Engine::pushRemote, not the graph
-
 ### Changed
 
 - Send editor MIDI to the output it names
+- Check MIDI ports end to end with a test editor
+
+aud_vst3_port_checks: names, notes per output, room, held notes, the second input, the state
+port_editor.dart names, plays and answers the second input
+aud_vst3_host_win and host.js --ports run them on Windows
 
 ## 1.1.2 - 2026-12-27
 

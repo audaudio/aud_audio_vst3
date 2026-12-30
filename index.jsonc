@@ -14,7 +14,7 @@
     "Further MIDI outputs from midiPorts, named by the editor and kept in the state (kIoTitlesChanged), editor MIDI at the output it names; a second event input with its own hidden controller parameters that reaches the editor, not the graph; shell protocol version 5; test instrument with many ports and a bus check host",
     "Editor in a DAW: no pause on occlusion, geometry without onSize, surfaces kept in use replaced, notes of an ended editor released",
     "Windows (ticket 38): a DLL with the static runtime, junction and containing-folder locations, the editor as a child window of another process over a Unix domain socket (plugin-008, plugin-009)",
-    "Vendored VST3 SDK 3.8.1 subset for macOS and Windows; Node build, validator, test host with editor checks, REAPER script"
+    "Vendored VST3 SDK 3.8.1 subset for macOS and Windows; Node build, validator, test host with editor checks, port checks with a test editor and a Windows test host (host.js --ports), REAPER script"
   ],
   "interfaces": {
     "uses": {
