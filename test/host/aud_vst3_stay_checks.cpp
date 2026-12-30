@@ -490,6 +490,7 @@ class LoadChecks : private Checks {
       const int64 way = checkWay();
       checkRemote(way);
       checkFullList();
+      checkRefusingList();
     }
     host_.detach();
   }
@@ -656,6 +657,25 @@ class LoadChecks : private Checks {
     report("portFullList", left.size() == 1280 && isOrdered,
            "\"events\":" + std::to_string(left.size()) + ",\"ordered\":" +
                truth(isOrdered));
+  }
+
+  // ...........................................................................
+  // A DAW whose list takes nothing at all holds nothing up: what is due is over, and
+  // nothing of it comes behind once the list takes events again.
+  void checkRefusingList() {
+    a_.stop();
+    a_.roomOfDaw = 0;
+    a_.start(128);
+    a_.take();
+    a_.order(4, 21);
+    waitFor("controllers21", 5);
+    host_.pump(2);
+    a_.stop();
+    a_.roomOfDaw = kMaxEvents;
+    a_.start(128);
+    host_.pump(0.3);
+    const size_t behind = a_.take().size();
+    report("portRefusingList", behind == 0, "\"behind\":" + std::to_string(behind));
   }
 
   StayInstance a_;

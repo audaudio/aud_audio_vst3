@@ -52,7 +52,8 @@ found in the LICENSE file in the root of this package.
   the second input reaches it past the UI thread: with that thread busy for 10 ms at a
   time an answer took 17 ms in the middle, it takes 7 ms now
 - The event list of a DAW may be full. What it does not take leaves with the next
-  block, in its order; a note never loses its end
+  block, in its order; a note never loses its end. A DAW that takes nothing at all
+  holds nothing up
 - The DAW hands over the controllers of a block apart from its notes. The editor gets
   them together, by time
 
@@ -73,6 +74,8 @@ found in the LICENSE file in the root of this package.
 - The Windows half ran on an imitation of the Windows calls on a Mac, with the same
   checks. It is not compiled for Windows
 - The way back, from the editor into the plugin, still passes the UI thread
+- Settings or names the editor sent while the DAW restores a state arrive behind it and
+  count until the editor sends new ones. The window is as long as the load of the state
 - A real editor has to leave the window itself when it hears `hide`, and to take its
   window from `place`
 - An edit of a parameter still needs a view: gestures belong to it

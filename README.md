@@ -134,9 +134,10 @@ Future<void> main() async {
   names version 4. Its temporary nodes (`isTemporary`) are in no project and do not
   mark the one of the DAW as changed; they go when the connection ends: with the
   view on Windows, with the editor process or the instance on macOS, where the
-  editor lives on without a view. `AudShellTransport` tells it tempo, beat and sample position
-  while its view is open; `AudShellMidi` takes such a position (`at`) and may go
-  to the DAW only (`hostOnly`).
+  editor lives on without a view, and for an editor that stays on both.
+  `AudShellTransport` tells it tempo, beat and sample position while its view is
+  open, and an editor that stays all the time; `AudShellMidi` takes such a position
+  (`at`) and may go to the DAW only (`hostOnly`).
 - From version 5, with `midiPorts` in `plugin.json`, the plugin has further
   event outputs behind "MIDI Out", from the start: `AudShellPortNames` names
   them, the DAW hears of a change once (`kIoTitlesChanged`), the state keeps the

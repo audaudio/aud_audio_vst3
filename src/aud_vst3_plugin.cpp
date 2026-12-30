@@ -683,15 +683,16 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
 void Plugin::takeEditorMidi(ProcessData& data, Engine& engine,
                             uint32_t frames) AUD_VST3_NONBLOCKING {
   IEventList* out = data.outputEvents;
-  bool isFirst = true;
+  bool hasTaken = false;
   editorMidi_.take(
       engine.samplePosition(), frames,
       [&](const EditorMidiMessage& m, uint32_t offset) {
         // A list that is full gets the rest with the next block: a note must not
-        // lose its end. A DAW that does not even take the first message takes none
-        // of its kind, and the graph does not wait for it.
-        if (out != nullptr && !sendToDaw(*out, m, offset) && !isFirst) return false;
-        isFirst = false;
+        // lose its end. A DAW that took nothing of this block yet refuses the
+        // message itself, and the graph does not wait for it.
+        const bool isTaken = out != nullptr && sendToDaw(*out, m, offset);
+        if (out != nullptr && !isTaken && hasTaken) return false;
+        hasTaken = hasTaken || isTaken;
         if (!m.hostOnly) addEvent(midiEvent(m.status, m.data1, m.data2, offset));
         return true;
       });
@@ -1173,7 +1174,7 @@ void Plugin::editorMidi(const aud::Json& message) {
   }
 #if _WIN32
   // A test that sets AUD_VST3_LOG gets every message the editor played.
-  if (port == 0 && !logFile().empty()) {
+  if (!logFile().empty()) {
     std::string text = "Instance " + std::to_string(instance_) + " MIDI";
     char hex[4];
     for (const uint8_t byte : *bytes) {

@@ -84,7 +84,8 @@ constexpr int64_t kHelloTimeoutNs = 10'000'000'000;
 // to leave the window.
 constexpr DWORD kQuitGraceMs = 300;
 
-// The starts in a row without a hello after which no editor is started.
+// The starts in a row after which no editor is started: those without a hello,
+// and those that ended within kStableNs of it while no view was open.
 constexpr int kMaxFailedStarts = 5;
 
 // The shortest time from one start of an editor to the next.

@@ -4,10 +4,11 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
-// The test host of Windows: it runs the checks of aud_vst3_port_checks.cpp on
-// a plugin. Its main thread is the UI thread of the plugin, whose messages it
-// pumps; the view goes into a window nobody sees. scripts/host.js --ports
-// builds it.
+// The test host of Windows: it runs the checks of aud_vst3_port_checks.cpp or
+// those of aud_vst3_stay_checks.cpp on a plugin. Its main thread is the UI thread
+// of the plugin, whose messages it pumps; the view goes into a window nobody sees.
+// scripts/host.js --ports and --stays build it; --stays-hang starts an editor
+// without a view and waits to be ended.
 //
 //   aud_vst3_host_win <bundle.vst3> --ports|--stays|--stays-hang <log>
 

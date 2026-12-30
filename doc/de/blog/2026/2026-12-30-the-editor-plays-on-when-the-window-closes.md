@@ -54,7 +54,8 @@ found in the LICENSE file in the root of this package.
   Das MIDI des zweiten Eingangs erreicht ihn am UI-Thread vorbei: War dieser Thread je
   10 ms beschäftigt, brauchte eine Antwort im Mittel 17 ms, jetzt sind es 7 ms
 - Die Event-Liste einer DAW kann voll sein. Was sie nicht nimmt, geht mit dem nächsten
-  Block hinaus, in seiner Reihenfolge; eine Note verliert nie ihr Ende
+  Block hinaus, in seiner Reihenfolge; eine Note verliert nie ihr Ende. Eine DAW, die
+  gar nichts nimmt, hält nichts auf
 - Die DAW übergibt die Controller eines Blocks getrennt von seinen Noten. Der Editor
   bekommt sie zusammen, nach der Zeit
 
@@ -76,6 +77,9 @@ found in the LICENSE file in the root of this package.
 - Die Windows-Hälfte lief mit denselben Prüfungen auf einer Nachbildung der
   Windows-Aufrufe auf einem Mac. Für Windows kompiliert ist sie nicht
 - Der Weg zurück, vom Editor in das Plugin, geht noch über den UI-Thread
+- Einstellungen oder Namen, die der Editor schickt, während die DAW einen Zustand
+  zurückholt, kommen dahinter an und gelten, bis der Editor neue schickt. Das Fenster
+  ist so lang wie das Laden des Zustands
 - Ein echter Editor muss das Fenster selbst verlassen, wenn er `hide` hört, und sein
   Fenster aus `place` nehmen
 - Einen Parameter zu ändern braucht weiter eine Ansicht: Gesten gehören zu ihr

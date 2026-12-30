@@ -148,9 +148,11 @@ Future<void> main() async {
   Begrüßung Version 4 nennt. Seine vorübergehenden Knoten (`isTemporary`) stehen in
   keinem Projekt und melden das der DAW nicht als geändert; sie gehen, wenn die
   Verbindung endet: unter Windows mit der Ansicht, unter macOS, wo der Editor ohne
-  Ansicht weiterlebt, mit seinem Prozess oder der Instanz. `AudShellTransport` nennt ihm Tempo, Beat und
-  Sample-Position, solange seine Ansicht offen ist; `AudShellMidi` nimmt eine
-  solche Position (`at`) und geht mit `hostOnly` nur an die DAW.
+  Ansicht weiterlebt, mit seinem Prozess oder der Instanz, ebenso auf beiden bei
+  einem Editor, der bleibt. `AudShellTransport` nennt ihm Tempo, Beat und
+  Sample-Position, solange seine Ansicht offen ist, und einem Editor, der bleibt, die
+  ganze Zeit; `AudShellMidi` nimmt eine solche Position (`at`) und geht mit `hostOnly`
+  nur an die DAW.
 - Die MIDI-Ports, sobald die Begrüßung sie nennt (`midiPorts`, `hasRemoteInput`):
   `AudShellPortNames` benennt die weiteren Ausgänge, `AudShellMidi.port` spielt
   einen, `AudShellRemoteMidi` bringt den zweiten Eingang, `AudShellMidiStatus`
