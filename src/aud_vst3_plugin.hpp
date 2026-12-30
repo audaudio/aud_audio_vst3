@@ -250,10 +250,11 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // [UI thread] MIDI 1.0 `bytes` the editor played: their channel voice
   // messages play with the next block, or at the sample position `at` of the
   // graph, and leave through the event output, so that a MIDI track records
-  // them; with `hostOnly` they only leave. False when some were refused.
-  // Passed over when `owner` is not the one that is connected.
+  // them; with `hostOnly` they only leave, with a `port` from 1 on they only
+  // leave at that further output. False when some were refused. Passed over
+  // when `owner` is not the one that is connected.
   bool editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
-                  std::optional<int64_t> at, bool hostOnly);
+                  std::optional<int64_t> at, bool hostOnly, uint32_t port = 0);
 
   // ...........................................................................
   // [UI thread] A message of the editor of `owner` that both platforms handle

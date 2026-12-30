@@ -157,6 +157,7 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   // The further outputs exist from the start, whatever the state: a DAW counts
   // them once. The editor names them; until then they are "Port 12".
   ports_ = std::make_unique<Ports>(settings_.midiPorts);
+  editorMidi_.prepare(settings_.midiPorts);
   for (uint32_t port = 1; port <= settings_.midiPorts; ++port) {
     const std::u16string name = utf16(ports_->name(port));
     addEventOutput(reinterpret_cast<const TChar*>(name.c_str()), kMidiChannels,
@@ -650,7 +651,8 @@ void Plugin::sendToDaw(IEventList& out, const EditorMidiMessage& m,
                        uint32_t offset) AUD_VST3_NONBLOCKING {
   const int16 channel = static_cast<int16>(m.status & 0x0F);
   Event e{};
-  e.busIndex = 0;
+  // "MIDI Out", or the further output of the message.
+  e.busIndex = static_cast<int32>(m.port);
   e.sampleOffset = static_cast<int32>(offset);
   switch (m.status & 0xF0) {
     case 0x90:
@@ -881,6 +883,9 @@ void Plugin::takeTransport(ProcessData& data, Engine& engine,
 uint32 PLUGIN_API Plugin::getLatencySamples() { return latency_; }
 
 uint32 PLUGIN_API Plugin::getTailSamples() {
+  // An editor plays at the outputs and hears the second input while the track
+  // is silent; the DAW must not stop processing.
+  if (settings_.midiPorts > 0 || !settings_.remoteInput.empty()) return kInfiniteTail;
   const uint32_t tail = tail_.load();
   return tail > 0 ? tail : kNoTail;
 }
@@ -991,6 +996,8 @@ void Plugin::connectEditor(const void* owner, int64_t version,
             send(json, droppable);
           });
         });
+    // What its MIDI lost, for an editor that knows the message.
+    if (version >= kPortsProtocolVersion) session_->watchMidi(&editorMidi_);
   }
   session_->setHearsTransport(true);
 }
@@ -1016,12 +1023,13 @@ void Plugin::editorGraph(const void* owner, const aud::Json& message) {
 
 // .............................................................................
 bool Plugin::editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
-                        std::optional<int64_t> at, bool hostOnly) {
+                        std::optional<int64_t> at, bool hostOnly,
+                        uint32_t port) {
   // Nobody would end the notes of another one.
   if (owner != editorOwner_) return true;
   return engine_ != nullptr &&
          editorMidi_.play(bytes, at, hostOnly, engine_->samplePosition(),
-                          sampleRate_);
+                          sampleRate_, port);
 }
 
 // .............................................................................

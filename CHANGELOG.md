@@ -7,10 +7,13 @@
 - Add a test instrument with many MIDI ports
 - Add MIDI outputs that the editor names
 
-Create the event outputs from midiPorts
-Take portNames from the editor, announce kIoTitlesChanged
-Keep the names in the state; speak shell protocol version 5
-Check names from a state file with the bus check
+### Changed
+
+- Send editor MIDI to the output it names
+
+Write the port of a message into busIndex
+Report an infinite tail with MIDI ports or a remote input
+Tell an editor of version 5 what its MIDI lost
 
 ## 1.1.2 - 2026-12-27
 
