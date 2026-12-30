@@ -4,22 +4,25 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
-// Builds the plugin of test/trial, which shows what a DAW does with MIDI
-// outputs, further MIDI inputs and several audio inputs, and looks at its MIDI
-// buses without a DAW (test/trial/aud_vst3_bus_check.cpp). It runs on macOS and
-// Windows; objects are cached under .dart_tool/vst3-build/trial.
+// Builds the test instrument of the trial of MIDI ports and audio inputs
+// (test/trial/aud_vst3_port_trial.cpp), a bundle "AudPortTrial.vst3" with its
+// four variants, and the bus check (test/trial/aud_vst3_bus_check.cpp), a
+// host without a DAW that counts what leaves the event outputs. Both are built
+// from the vendored SDK with the compilers of build-plugin.js, for macOS and
+// Windows. Objects are cached under .dart_tool/vst3-build/trial.
 //
-//   node scripts/trial.js              builds build/trial/AudPortTrial.vst3 and
-//                                      checks its four variants
-//   node scripts/trial.js --install    the same, and copies it into the user's
-//                                      VST3 folder
-//   node scripts/trial.js --check <bundle.vst3> [options]
-//                                      only looks at another plugin; the options
-//                                      are those of the check
+//   node scripts/trial.js              builds both into build/trial
+//   node scripts/trial.js --install    and copies the bundle into the VST3
+//                                      folder of the user
+//   node scripts/trial.js --check      and runs the bus check on every
+//                                      variant
+//   node scripts/trial.js --validate   and runs the validator of the SDK on
+//                                      the bundle
 
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -28,121 +31,198 @@ const {
   sdkDir,
   buildDir,
   windows,
-  binaryFolder,
   frameworks,
-  systemLibraries,
   targetFlags,
   sdkFlags,
   run,
   sdkSources,
+  hostSources,
   headersHash,
   compileAll,
-  infoPlist,
-  linkWindows,
-  installBundle,
-  removePath,
 } = require('./build-plugin.js');
-const { buildHostProgram } = require('./host.js');
 
-const name = 'AudPortTrial';
-const outputs = 65;
-const inputs = 3;
+const trialDir = path.join(root, 'test', 'trial');
+const objDir = path.join(buildDir, 'trial');
+const outDir = path.join(root, 'build', 'trial');
+const bundleName = 'AudPortTrial.vst3';
+const installDir = windows
+  ? path.join(
+      process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+      'Programs',
+      'Common',
+      'VST3',
+    )
+  : path.join(os.homedir(), 'Library', 'Audio', 'Plug-Ins', 'VST3');
 
-// The classes of the plugin.
+// The variants and what the bus check expects of each: 65 event outputs; a
+// note, a controller and a pitch bend per beat leave at every one of them.
 const variants = ['Aud Port Trial', 'Aud Port Trial 2 In', 'Aud Port Trial 16 In', 'Aud Port Trial 64 In'];
 
-async function buildTrial() {
-  const flags = [
-    ...targetFlags,
-    '-O2',
-    '-DRELEASE=1',
-    '-DSMTG_USE_STDATOMIC_H=1',
-    '-fvisibility=hidden',
-    '-fvisibility-inlines-hidden',
-    ...sdkFlags,
-    ...(windows ? ['-DNOMINMAX', '-D_CRT_SECURE_NO_WARNINGS'] : []),
-    '-I',
-    sdkDir,
+const flags = [
+  ...targetFlags,
+  '-O2',
+  '-DRELEASE=1',
+  '-DSMTG_USE_STDATOMIC_H=1',
+  ...sdkFlags,
+  ...(windows ? ['-DNOMINMAX', '-D_CRT_SECURE_NO_WARNINGS'] : ['-fvisibility=hidden']),
+  '-I',
+  sdkDir,
+];
+
+async function buildBundle(headers) {
+  const objects = [
+    ...(await compileAll('clang++', flags, sdkSources(), path.join(objDir, 'sdk'), headers)),
+    ...(await compileAll(
+      'clang++',
+      flags,
+      [path.join(trialDir, 'aud_vst3_port_trial.cpp')],
+      path.join(objDir, 'plugin'),
+      headers,
+    )),
   ];
-  const objDir = path.join(buildDir, 'trial');
-  const objects = await compileAll(
-    'clang++',
-    flags,
-    [...sdkSources(), path.join(root, 'test', 'trial', 'aud_vst3_port_trial.cpp')],
-    objDir,
-    headersHash([sdkDir]),
-  );
-  const bundle = path.join(root, 'build', 'trial', `${name}.vst3`);
-  removePath(bundle);
+  const bundle = path.join(outDir, bundleName);
+  fs.rmSync(bundle, { recursive: true, force: true });
   const contents = path.join(bundle, 'Contents');
-  const binaryDir = path.join(contents, binaryFolder);
-  fs.mkdirSync(binaryDir, { recursive: true });
   if (windows) {
-    linkWindows('clang++', objects, [], path.join(binaryDir, `${name}.vst3`), objDir);
-    return bundle;
+    const binaryDir = path.join(contents, 'x86_64-win');
+    fs.mkdirSync(binaryDir, { recursive: true });
+    const response = path.join(objDir, 'plugin.rsp');
+    const args = [
+      ...targetFlags,
+      '-fuse-ld=lld',
+      '-shared',
+      '-o',
+      path.join(binaryDir, bundleName),
+      ...objects,
+      '-luser32',
+      '-lole32',
+      '-lshell32',
+      `-Wl,/IMPLIB:${path.join(objDir, 'AudPortTrial.lib')}`,
+    ];
+    fs.writeFileSync(response, args.map((arg) => `"${arg.replace(/\\/g, '/')}"`).join('\n'));
+    run('clang++', [`@${response}`]);
+  } else {
+    const binaryDir = path.join(contents, 'MacOS');
+    fs.mkdirSync(binaryDir, { recursive: true });
+    run('clang++', [
+      ...targetFlags,
+      '-bundle',
+      '-o',
+      path.join(binaryDir, 'AudPortTrial'),
+      ...objects,
+      ...frameworks.flatMap((framework) => ['-framework', framework]),
+      '-exported_symbols_list',
+      path.join(root, 'src', 'aud_vst3_exports.exp'),
+    ]);
+    fs.writeFileSync(
+      path.join(contents, 'Info.plist'),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>AudPortTrial</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.example.audPortTrial</string>
+  <key>CFBundlePackageType</key>
+  <string>BNDL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>1.0.0</string>
+</dict>
+</plist>
+`,
+    );
+    fs.writeFileSync(path.join(contents, 'PkgInfo'), 'BNDL????');
+    run('codesign', ['--force', '--sign', '-', bundle]);
   }
-  run('clang++', [
-    ...targetFlags,
-    '-bundle',
-    '-o',
-    path.join(binaryDir, name),
-    ...objects,
-    ...frameworks.flatMap((framework) => ['-framework', framework]),
-    '-Wl,-dead_strip',
-    '-exported_symbols_list',
-    path.join(root, 'src', 'aud_vst3_exports.exp'),
-  ]);
-  fs.writeFileSync(
-    path.join(contents, 'Info.plist'),
-    infoPlist({ bundleId: 'com.example.audPortTrial', name, version: '1.0.0' }, name),
-  );
-  fs.writeFileSync(path.join(contents, 'PkgInfo'), 'BNDL????');
-  run('codesign', ['--force', '--timestamp=none', '--sign', '-', bundle]);
   return bundle;
 }
 
-// Runs the bus check with `args`; whether it passed.
-async function check(args, log) {
-  const binary = await buildHostProgram('aud_vst3_bus_check', [
-    path.join(root, 'test', 'trial', 'aud_vst3_bus_check.cpp'),
-  ]);
-  const env = log ? { ...process.env, AUD_PORT_TRIAL_LOG: log } : process.env;
-  return spawnSync(binary, args, { stdio: 'inherit', env }).status === 0;
+async function buildCheck(headers) {
+  const objects = [
+    ...(await compileAll('clang++', flags, hostSources(), path.join(objDir, 'host'), headers)),
+    ...(await compileAll(
+      'clang++',
+      flags,
+      [path.join(trialDir, 'aud_vst3_bus_check.cpp')],
+      path.join(objDir, 'check'),
+      headers,
+    )),
+  ];
+  const binary = path.join(outDir, `aud_vst3_bus_check${windows ? '.exe' : ''}`);
+  fs.mkdirSync(outDir, { recursive: true });
+  const link = windows
+    ? ['-fuse-ld=lld', '-lole32', '-lshell32', '-luser32']
+    : ['-framework', 'Cocoa'];
+  run('clang++', [...targetFlags, '-o', binary, ...objects, ...link]);
+  return binary;
+}
+
+// The bus check on every variant: the outputs, a note and controllers at all
+// of them, the names after the switch, the names of a state.
+function check(binary, bundle) {
+  let failed = 0;
+  for (const name of variants) {
+    const result = spawnSync(
+      binary,
+      [
+        bundle,
+        '--class',
+        name,
+        '--param',
+        '1=1',
+        '--param',
+        '2=1',
+        '--expect-outputs',
+        '65',
+        '--expect-busy',
+        '65',
+        '--rename',
+        '0',
+        '--expect-titles',
+        '1',
+        '--state',
+      ],
+      { encoding: 'utf8' },
+    );
+    process.stdout.write(`${result.stdout}${result.stderr}`);
+    if (result.status !== 0) ++failed;
+  }
+  return failed;
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args[0] === '--check') {
-    process.exit((await check(args.slice(1))) ? 0 : 1);
+  for (const arg of args) {
+    if (!['--install', '--check', '--validate'].includes(arg)) {
+      throw new Error(`Unknown option ${arg}`);
+    }
   }
-  const unknown = args.find((arg) => arg !== '--install');
-  if (unknown) throw new Error(`Unknown option ${unknown}`);
-  const bundle = await buildTrial();
-  // The log of the check stays out of the one a DAW writes.
-  const log = path.join(buildDir, 'trial', 'check.log');
-  fs.rmSync(log, { force: true });
-  let passed = true;
-  for (const variant of variants) {
-    const ok = await check(
-      [
-        bundle,
-        '--class', variant,
-        '--quiet',
-        '--expect-inputs', String(inputs),
-        '--expect-outputs', String(outputs),
-        '--rename', 'Names=0.5',
-        '--set', 'Notes=1',
-        '--set', 'Controllers=1',
-        '--set', 'Ping Output=0.03125',
-        '--expect-events',
-      ],
-      log,
-    );
-    passed = passed && ok;
+  const headers = headersHash([sdkDir, trialDir, path.join(root, 'test', 'host')]);
+  const bundle = await buildBundle(headers);
+  const binary = await buildCheck(headers);
+  console.log(`Built ${bundle} and ${binary}`);
+  let failed = 0;
+  if (args.includes('--check')) failed += check(binary, bundle);
+  if (args.includes('--validate')) {
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'validate.js'), bundle], {
+      stdio: 'inherit',
+    });
+    if (result.status !== 0) ++failed;
   }
-  if (!passed) throw new Error(`The check failed; ${log} has what the plugin saw`);
-  if (args.includes('--install')) installBundle(bundle);
-  console.log(`Built ${bundle}${args.includes('--install') ? ' (installed)' : ''}`);
+  if (args.includes('--install')) {
+    fs.mkdirSync(installDir, { recursive: true });
+    const target = path.join(installDir, bundleName);
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.cpSync(bundle, target, { recursive: true });
+    console.log(`Installed ${target}`);
+  }
+  if (failed > 0) {
+    console.error(`${failed} checks failed`);
+    process.exit(1);
+  }
 }
 
 main().catch((error) => {

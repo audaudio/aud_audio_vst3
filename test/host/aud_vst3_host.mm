@@ -16,9 +16,9 @@
 // - a state saved by one instance reads back the same from a second one
 // - rendered in realtime mode at 128 frames, the longest block stays
 //   within the block's time
-// - with --ports the MIDI outputs and the second MIDI input of the plugin of
-//   test/host/ports, with --stays its editor without a view
-//   (aud_vst3_port_checks.hpp), with --graph the graph an editor changes
+// - with --graph the graph an editor changes, with --ports the MIDI outputs and
+//   the second MIDI input (aud_vst3_port_checks.hpp), with --stays an editor
+//   without a view (aud_vst3_stay_checks.hpp)
 //
 // Every preset's sound can go to WAV files (--wav <dir>), 32-bit float, to
 // listen to or to compare with the app. One JSON line per check goes to
@@ -86,6 +86,7 @@
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 
 #include "aud_vst3_port_checks.hpp"
+#include "aud_vst3_stay_checks.hpp"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -858,43 +859,70 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
          "\"furthest\":" + std::to_string(furthest));
 }
 
-// The plugin of test/host/ports with its editor: runs `run`, one of the runs of
-// aud_vst3_port_checks.hpp. `log` is the file AUD_VST3_LOG names.
-void runPortChecks(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
-                   FUnknown* host, const std::string& log,
-                   void (*run)(const PortHost&)) {
-  [NSApplication sharedApplication];
-  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-  [NSApp finishLaunching];
-  NSWindow* window = nil;
-  IPlugView* shown = nullptr;
-  PortHost checks;
-  checks.factory = &factory;
-  checks.cid = cid;
-  checks.host = host;
-  checks.log = log;
-  checks.attach = [&](IPlugView* view) {
+// A window for the view of the checks that both platforms share.
+class ViewWindow {
+ public:
+  ViewWindow() {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [NSApp finishLaunching];
+  }
+
+  bool attach(IPlugView* view) {
     ViewRect size{};
     view->getSize(&size);
-    window = [[NSWindow alloc]
+    window_ = [[NSWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, size.getWidth(), size.getHeight())
                   styleMask:NSWindowStyleMaskTitled
                     backing:NSBackingStoreBuffered
                       defer:NO];
-    window.releasedWhenClosed = NO;
-    shown = view;
-    return view->attached((__bridge void*)window.contentView, kPlatformTypeNSView) ==
+    window_.releasedWhenClosed = NO;
+    shown_ = view;
+    return view->attached((__bridge void*)window_.contentView, kPlatformTypeNSView) ==
            kResultTrue;
-  };
-  checks.detach = [&] {
-    if (shown != nullptr) shown->removed();
-    shown = nullptr;
-    [window close];
-    window = nil;
-  };
-  checks.pump = [](double seconds) {
+  }
+
+  void detach() {
+    if (shown_ != nullptr) shown_->removed();
+    shown_ = nullptr;
+    [window_ close];
+    window_ = nil;
+  }
+
+  static void pump(double seconds) {
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
-  };
+  }
+
+ private:
+  NSWindow* window_ = nil;
+  IPlugView* shown_ = nullptr;
+};
+
+// The checks of aud_vst3_port_checks.hpp; the number of failures.
+int runPorts(const std::string& bundle, const std::string& log) {
+  ViewWindow window;
+  aud_vst3_test::PortPlatform platform;
+  platform.pump = [](int ms) { ViewWindow::pump(ms / 1000.0); };
+  platform.attach = [&](IPlugView* view) { return window.attach(view); };
+  platform.detach = [&](IPlugView*) { window.detach(); };
+  // kWarmSeconds of aud_vst3_editor.mm.
+  platform.warmMs = 10'000;
+  return aud_vst3_test::runPortChecks(bundle, log, platform);
+}
+
+// Runs `run`, one of the runs of aud_vst3_stay_checks.hpp. `log` is the file
+// AUD_VST3_LOG names.
+void runStays(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
+              FUnknown* host, const std::string& log, void (*run)(const StayHost&)) {
+  ViewWindow window;
+  StayHost checks;
+  checks.factory = &factory;
+  checks.cid = cid;
+  checks.host = host;
+  checks.log = log;
+  checks.attach = [&](IPlugView* view) { return window.attach(view); };
+  checks.detach = [&] { window.detach(); };
+  checks.pump = ViewWindow::pump;
   checks.becomeRealtime = becomeRealtime;
   checks.isRunning = [](int64_t pid) {
     return pid > 0 && kill(static_cast<pid_t>(pid), 0) == 0;
@@ -1348,8 +1376,8 @@ int main(int argc, char** argv) {
   std::string fixtures;
   std::string newFixtures;
   std::string graphLog;
-  std::string portsLog;
-  void (*portRun)(const PortHost&) = nullptr;
+  std::string staysLog;
+  void (*staysRun)(const StayHost&) = nullptr;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--wav" && i + 1 < argc) wavDir = argv[++i];
@@ -1369,11 +1397,10 @@ int main(int argc, char** argv) {
     else if (arg == "--loopback") loopback = true;
     else if (arg == "--fixtures" && i + 1 < argc) fixtures = argv[++i];
     else if (arg == "--graph" && i + 1 < argc) graphLog = argv[++i];
-    else if ((arg == "--ports" || arg == "--stays" || arg == "--stays-hang") &&
-             i + 1 < argc) {
-      portRun = arg == "--ports" ? checkPorts
-                                 : (arg == "--stays" ? checkStays : hangWithEditor);
-      portsLog = argv[++i];
+    else if (arg == "--ports" && i + 1 < argc) return runPorts(argv[1], argv[++i]);
+    else if ((arg == "--stays" || arg == "--stays-hang") && i + 1 < argc) {
+      staysRun = arg == "--stays" ? checkStays : hangWithEditor;
+      staysLog = argv[++i];
     }
     else if (arg == "--write-fixtures" && i + 1 < argc) newFixtures = argv[++i];
     else if (arg == "--click" && i + 1 < argc) {
@@ -1405,8 +1432,8 @@ int main(int argc, char** argv) {
   }
   IPtr<HostApplication> hostApplication = owned(new HostApplication());
   FUnknown* host = static_cast<IHostApplication*>(hostApplication.get());
-  if (!portsLog.empty()) {
-    runPortChecks(factory, cid, host, portsLog, portRun);
+  if (staysRun != nullptr) {
+    runStays(factory, cid, host, staysLog, staysRun);
     return failures == 0 ? 0 : 1;
   }
   const double loadStart = nowSeconds();

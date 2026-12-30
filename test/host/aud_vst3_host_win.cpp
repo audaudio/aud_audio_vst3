@@ -4,156 +4,152 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
-// The test host of the shell on Windows: a small one, for the checks both
-// platforms share (aud_vst3_port_checks.hpp). It loads the DLL of a bundle with
-// the module code of the VST3 SDK, makes a window nobody sees for the view of the
-// editor and pumps its messages while a thread renders. The checks of the
-// editor's frames are those of the host of macOS (aud_vst3_host.mm).
+// The test host of Windows: it runs the checks of aud_vst3_port_checks.cpp on
+// a plugin. Its main thread is the UI thread of the plugin, whose messages it
+// pumps; the view goes into a window nobody sees. scripts/host.js --ports
+// builds it.
 //
-//   aud_vst3_host <bundle.vst3> --ports|--stays|--stays-hang <log>
+//   aud_vst3_host_win <bundle.vst3> --ports|--stays|--stays-hang <log>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
 #include <windows.h>
-// Not part of the lean windows.h.
+// Not part of a lean windows.h.
 #include <timeapi.h>
 
+#include <chrono>
 #include <cstdio>
-#include <cstring>
 #include <string>
 
 #include "pluginterfaces/gui/iplugview.h"
-#include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/module.h"
 
 #include "aud_vst3_port_checks.hpp"
-
-using namespace Steinberg;
-using namespace Steinberg::Vst;
+#include "aud_vst3_stay_checks.hpp"
+#include "aud_vst3_test_instance.hpp"
 
 namespace {
 
-int failures = 0;
+HWND window = nullptr;
 
-void report(const std::string& check, bool ok, const std::string& detail) {
-  std::printf("{\"check\":\"%s\",\"ok\":%s%s%s}\n", check.c_str(),
-              ok ? "true" : "false", detail.empty() ? "" : ",", detail.c_str());
-  std::fflush(stdout);
-  if (!ok) failures += 1;
-}
-
-// Runs the messages of this thread for `seconds`; those that wait at least.
-void pump(double seconds) {
-  LARGE_INTEGER frequency{};
-  LARGE_INTEGER start{};
-  QueryPerformanceFrequency(&frequency);
-  QueryPerformanceCounter(&start);
+// Runs the messages of this thread for `ms` milliseconds.
+void pump(int ms) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
   for (;;) {
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
       TranslateMessage(&message);
       DispatchMessageW(&message);
     }
-    LARGE_INTEGER now{};
-    QueryPerformanceCounter(&now);
-    const double left = seconds - static_cast<double>(now.QuadPart - start.QuadPart) /
-                                      static_cast<double>(frequency.QuadPart);
-    if (left <= 0) return;
-    // Until a message comes or the time is over.
-    const DWORD wait = static_cast<DWORD>(left * 1000) + 1;
-    MsgWaitForMultipleObjects(0, nullptr, FALSE, wait < 20 ? wait : 20, QS_ALLINPUT);
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        end - std::chrono::steady_clock::now());
+    if (left.count() <= 0) return;
+    MsgWaitForMultipleObjects(0, nullptr, FALSE, static_cast<DWORD>(left.count()),
+                              QS_ALLINPUT);
   }
 }
 
-// The window of the view, which never shows.
-HWND makeWindow(int width, int height) {
-  static ATOM windowClass = 0;
-  if (windowClass == 0) {
-    WNDCLASSEXW info{};
-    info.cbSize = sizeof(info);
-    info.lpfnWndProc = DefWindowProcW;
-    info.hInstance = GetModuleHandleW(nullptr);
-    info.lpszClassName = L"AudVst3Host";
-    windowClass = RegisterClassExW(&info);
-  }
-  return CreateWindowExW(0, L"AudVst3Host", L"aud_vst3_host", WS_OVERLAPPEDWINDOW, 0,
-                         0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr),
-                         nullptr);
+HWND makeWindow() {
+  WNDCLASSW windowClass{};
+  windowClass.lpfnWndProc = DefWindowProcW;
+  windowClass.hInstance = GetModuleHandleW(nullptr);
+  windowClass.lpszClassName = L"AudVst3TestHost";
+  RegisterClassW(&windowClass);
+  // A window of a DAW, which nobody sees here.
+  return CreateWindowExW(0, windowClass.lpszClassName, L"Aud VST3 test host",
+                         WS_OVERLAPPEDWINDOW, 0, 0, 1024, 640, nullptr, nullptr,
+                         windowClass.hInstance, nullptr);
 }
 
-}  // namespace
+bool attach(Steinberg::IPlugView* view) {
+  return view->isPlatformTypeSupported(Steinberg::kPlatformTypeHWND) ==
+             Steinberg::kResultTrue &&
+         view->attached(window, Steinberg::kPlatformTypeHWND) == Steinberg::kResultTrue;
+}
 
-int main(int argc, char** argv) {
-  void (*run)(const PortHost&) = nullptr;
-  if (argc == 4 && std::strcmp(argv[2], "--ports") == 0) run = checkPorts;
-  if (argc == 4 && std::strcmp(argv[2], "--stays") == 0) run = checkStays;
-  if (argc == 4 && std::strcmp(argv[2], "--stays-hang") == 0) run = hangWithEditor;
-  if (run == nullptr) {
-    std::fprintf(stderr,
-                 "usage: aud_vst3_host <bundle.vst3> --ports|--stays|--stays-hang <log>\n");
-    return 2;
-  }
+bool isRunning(int64_t pid) {
+  if (pid <= 0) return false;
+  const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+  if (process == nullptr) return false;
+  const bool runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+  CloseHandle(process);
+  return runs;
+}
+
+// Runs `run`, one of the runs of aud_vst3_stay_checks.hpp, on the plugin
+// `bundle`; the number of failures.
+int runStays(const std::string& bundle, const std::string& log,
+             void (*run)(const StayHost&)) {
   std::string error;
-  auto module = VST3::Hosting::Module::create(argv[1], error);
+  auto module = VST3::Hosting::Module::create(bundle, error);
   if (!module) {
-    std::fprintf(stderr, "%s\n", error.c_str());
-    report("load", false, "");
-    return 1;
+    std::printf("FAIL the bundle does not load: %s\n", error.c_str());
+    return 100;
   }
   auto factory = module->getFactory();
-  IPtr<HostApplication> application = owned(new HostApplication());
-  HWND window = nullptr;
-  IPlugView* shown = nullptr;
-  PortHost checks;
+  const auto infos = factory.classInfos();
+  const VST3::Hosting::ClassInfo* chosen = aud_vst3_test::audioClass(infos);
+  if (chosen == nullptr) {
+    std::printf("FAIL the bundle has no plugin\n");
+    return 100;
+  }
+  Steinberg::Vst::HostApplication application;
+  Steinberg::IPlugView* shown = nullptr;
+  int failures = 0;
+  StayHost checks;
   checks.factory = &factory;
-  checks.host = static_cast<IHostApplication*>(application.get());
-  checks.log = argv[3];
-  bool isFound = false;
-  for (const auto& info : factory.classInfos()) {
-    if (info.category() != kVstAudioEffectClass) continue;
-    checks.cid = info.ID();
-    isFound = true;
-    break;
-  }
-  if (!isFound) {
-    report("load", false, "");
-    return 1;
-  }
-  checks.attach = [&](IPlugView* view) {
-    ViewRect size{};
-    view->getSize(&size);
-    window = makeWindow(size.getWidth(), size.getHeight());
+  checks.cid = chosen->ID();
+  checks.host = static_cast<Steinberg::Vst::IHostApplication*>(&application);
+  checks.log = log;
+  checks.attach = [&](Steinberg::IPlugView* view) {
     shown = view;
-    return window != nullptr && view->attached(window, kPlatformTypeHWND) == kResultTrue;
+    return attach(view);
   };
   checks.detach = [&] {
     if (shown != nullptr) shown->removed();
     shown = nullptr;
-    if (window != nullptr) DestroyWindow(window);
-    window = nullptr;
   };
-  checks.pump = pump;
+  checks.pump = [](double seconds) { pump(static_cast<int>(seconds * 1000)); };
   checks.becomeRealtime = [](double) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
   };
-  checks.isRunning = [](int64_t pid) {
-    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
-    if (process == nullptr) return false;
-    const bool isRunning = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
-    CloseHandle(process);
-    return isRunning;
-  };
+  checks.isRunning = isRunning;
   checks.sharesWindows = true;
-  checks.report = report;
+  checks.report = [&](const std::string& check, bool ok, const std::string& detail) {
+    std::printf("{\"check\":\"%s\",\"ok\":%s%s%s}\n", check.c_str(),
+                ok ? "true" : "false", detail.empty() ? "" : ",", detail.c_str());
+    std::fflush(stdout);
+    if (!ok) ++failures;
+  };
   // A thread that sleeps for a block needs a finer clock than the 15.6 ms of the
   // default.
   timeBeginPeriod(1);
   run(checks);
   timeEndPeriod(1);
-  return failures == 0 ? 0 : 1;
+  return failures;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  const std::string mode = argc >= 4 ? argv[2] : "";
+  if (mode != "--ports" && mode != "--stays" && mode != "--stays-hang") {
+    std::printf("usage: aud_vst3_host_win <bundle.vst3> --ports|--stays|--stays-hang <log>\n");
+    return 100;
+  }
+  window = makeWindow();
+  if (window == nullptr) {
+    std::printf("FAIL no window: %lu\n", GetLastError());
+    return 100;
+  }
+  aud_vst3_test::PortPlatform platform;
+  platform.pump = pump;
+  platform.attach = attach;
+  platform.detach = [](Steinberg::IPlugView* view) { view->removed(); };
+  const int failures =
+      mode == "--ports" ? aud_vst3_test::runPortChecks(argv[1], argv[3], platform)
+                        : runStays(argv[1], argv[3],
+                                   mode == "--stays" ? checkStays : hangWithEditor);
+  DestroyWindow(window);
+  std::printf(failures == 0 ? "passed\n" : "%d failed\n", failures);
+  return failures;
 }

@@ -20,6 +20,7 @@
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "public.sdk/source/vst/utility/stringconvert.h"
 
 #include "aud_clock.h"
 
@@ -34,6 +35,11 @@ using namespace Steinberg;
 using namespace Steinberg::Vst;
 
 namespace {
+
+// The name of a bus as the SDK keeps it.
+std::u16string utf16(const std::string& text) {
+  return Steinberg::Vst::StringConvert::convert(text);
+}
 
 // The header of the plugin state: magic, version, length, then the state
 // as JSON text. Version 1 was the spike's graph document, which the shell
@@ -154,9 +160,23 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   }
   addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
   addEventInput(STR16("MIDI In"), kMidiChannels);
+  // The second input: what arrives there goes to the editor, not the graph.
+  if (!settings_.remoteInput.empty()) {
+    const std::u16string name = utf16(settings_.remoteInput);
+    addEventInput(reinterpret_cast<const TChar*>(name.c_str()), kMidiChannels,
+                  kAux, BusInfo::kDefaultActive);
+  }
   // What the editor plays goes to the DAW, which records it on a MIDI track.
   addEventOutput(STR16("MIDI Out"), kMidiChannels);
-  addMidiPorts();
+  // The further outputs exist from the start, whatever the state: a DAW counts
+  // them once. The editor names them; until then they are "Port 12".
+  ports_ = std::make_unique<Ports>(settings_.midiPorts);
+  editorMidi_.prepare(settings_.midiPorts);
+  for (uint32_t port = 1; port <= settings_.midiPorts; ++port) {
+    const std::u16string name = utf16(ports_->name(port));
+    addEventOutput(reinterpret_cast<const TChar*>(name.c_str()), kMidiChannels,
+                   kAux, BusInfo::kDefaultActive);
+  }
   engine_ = std::make_unique<Engine>();
   engine_->setSharedFolder(shared);
   if (!engine_->open(settings_.document, content, kDefaultSampleRate,
@@ -182,36 +202,6 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   rtEngine_.store(engine_.get(), std::memory_order_release);
   logInfo(settings_.name + " is ready, content in " + content);
   return kResultOk;
-}
-
-// The further event outputs and the second event input. A DAW counts them once,
-// before it hands over a state: there are always as many as the settings say.
-void Plugin::addMidiPorts() {
-  ports_ = Ports(settings_.midiPorts);
-  editorMidi_.prepare(settings_.midiPorts);
-  for (uint32_t port = 1; port <= ports_.count(); ++port) {
-    addEventOutput(STR16(""), kMidiChannels, kAux, BusInfo::kDefaultActive);
-  }
-  renameOutputs();
-  hasRemoteInput_ = !settings_.remoteInput.empty();
-  if (!hasRemoteInput_) return;
-  String128 name;
-  writeUtf16(settings_.remoteInput, name, 128);
-  addEventInput(name, kMidiChannels, kAux, BusInfo::kDefaultActive);
-}
-
-void Plugin::renameOutputs() {
-  for (uint32_t port = 1; port <= ports_.count(); ++port) {
-    String128 name;
-    writeUtf16(ports_.name(port), name, 128);
-    eventOutputs[port]->setName(name);
-  }
-}
-
-void Plugin::announceNames() {
-  if (IComponentHandler* handler = getComponentHandler()) {
-    handler->restartComponent(kIoTitlesChanged);
-  }
 }
 
 void Plugin::addParameters() {
@@ -269,28 +259,30 @@ void Plugin::addParameters() {
 }
 
 void Plugin::addMidiParameters() {
-  const uint32_t inputs = hasRemoteInput_ ? kMidiInputs : 1;
-  midiParams_.assign(inputs * kMidiParams, false);
-  for (uint32_t index = 0; index < midiParams_.size(); ++index) {
-    uint32_t bus = 0;
-    uint32_t channel = 0;
-    uint32_t controller = 0;
-    const uint32_t id = kMidiParamBase + index;
-    midiParamOf(id, &bus, &channel, &controller);
-    // A graph parameter whose stable id falls here keeps it.
-    if (parameters.getParameter(id) != nullptr) continue;
-    String128 title;
-    writeUtf16((bus == kRemoteInput ? settings_.remoteInput + " " : std::string()) +
-                   titleOf(channel, controller),
-               title, 128);
-    parameters.addParameter(title, nullptr, 0,
-                            controller == kMidiPitchBend ? 0.5 : 0,
-                            ParameterInfo::kIsHidden, id);
-    midiParams_[index] = true;
+  // A second set for the second input, behind the first.
+  const uint32_t buses = settings_.remoteInput.empty() ? 1 : kMidiParamBuses;
+  midiParams_.assign(buses * kMidiParamsPerBus, false);
+  for (uint32_t bus = 0; bus < buses; ++bus) {
+    for (uint32_t channel = 0; channel < kMidiChannels; ++channel) {
+      for (uint32_t controller = 0; controller < kMidiControllers; ++controller) {
+        const uint32_t id = midiParamId(channel, controller, bus);
+        // A graph parameter whose stable id falls here keeps it.
+        if (parameters.getParameter(id) != nullptr) continue;
+        String128 title;
+        writeUtf16((bus > 0 ? settings_.remoteInput + " " : std::string()) +
+                       titleOf(channel, controller),
+                   title, 128);
+        parameters.addParameter(title, nullptr, 0,
+                                controller == kMidiPitchBend ? 0.5 : 0,
+                                ParameterInfo::kIsHidden, id);
+        midiParams_[bus * kMidiParamsPerBus + channel * kMidiControllers + controller] =
+            true;
+      }
+    }
   }
 }
 
-// Whether the DAW may set a controller of MIDI input `bus` as a parameter.
+// Whether the DAW may set a controller of the event input `bus` as a parameter.
 bool Plugin::hasMidiParam(uint32_t bus, uint32_t channel,
                           uint32_t controller) const {
   const uint32_t index = midiParamId(channel, controller, bus) - kMidiParamBase;
@@ -511,11 +503,11 @@ tresult PLUGIN_API Plugin::setState(IBStream* state) {
   // The next editor of the instance starts from them (its welcome), and one that
   // stays gets a new one below.
   editorSettings_ = restored.editor;
-  // The outputs have their names when this returns; a DAW may not like to hear
-  // of it within the call.
-  if (ports_.restore(restored.ports)) {
-    renameOutputs();
-    postToUi(alive_, [this] { announceNames(); });
+  // The names of the outputs, without an editor; the DAW hears of them behind
+  // this call, as it may read the buses again right after it.
+  if (ports_->restore(restored.ports)) {
+    applyPortNames();
+    if (!postToUi(alive_, [this] { announcePortNames(); })) announcePortNames();
   }
   refreshLatency();
   for (PluginObserver* observer : observers_) observer->stateRestored();
@@ -559,8 +551,8 @@ tresult PLUGIN_API Plugin::getState(IBStream* state) {
     if (std::isfinite(value)) saved.controls.emplace_back(settings_.controls[i].id, value);
   }
   saved.editor = editorSettings_;
-  saved.ports = ports_.saved();
   saved.document = engine_->editedGraph();
+  saved.ports = ports_->saved();
   const std::string text = encodeState(saved);
   if (text.size() > kMaxLongStateLength) {
     logError("The state is longer than a project may keep: " +
@@ -710,7 +702,8 @@ bool Plugin::sendToDaw(IEventList& out, const EditorMidiMessage& m,
                        uint32_t offset) AUD_VST3_NONBLOCKING {
   const int16 channel = static_cast<int16>(m.status & 0x0F);
   Event e{};
-  e.busIndex = m.port;
+  // "MIDI Out", or the further output of the message.
+  e.busIndex = static_cast<int32>(m.port);
   e.sampleOffset = static_cast<int32>(offset);
   switch (m.status & 0xF0) {
     case 0x90:
@@ -766,15 +759,6 @@ void Plugin::addEvent(const AudEvent& event) AUD_VST3_NONBLOCKING {
   }
 }
 
-void Plugin::arrived(uint32_t bus, const AudEvent& event,
-                     Engine& engine) AUD_VST3_NONBLOCKING {
-  if (bus == kRemoteInput) {
-    engine.pushRemote(event);
-  } else {
-    addEvent(event);
-  }
-}
-
 void Plugin::takeParams(ProcessData& data, Engine& engine,
                         uint32_t frames) AUD_VST3_NONBLOCKING {
   IParameterChanges* changes = data.inputParameterChanges;
@@ -787,21 +771,25 @@ void Plugin::takeParams(ProcessData& data, Engine& engine,
     const uint32_t id = queue->getParameterId();
     const int32 points = queue->getPointCount();
     if (points <= 0) continue;
-    uint32_t bus = 0;
     uint32_t channel = 0;
     uint32_t controller = 0;
-    if (midiParamOf(id, &bus, &channel, &controller) &&
+    uint32_t bus = 0;
+    if (midiParamOf(id, &channel, &controller, &bus) &&
         hasMidiParam(bus, channel, controller)) {
       // Every point: a control change is an event, not a value.
       for (int32 p = 0; p < points; ++p) {
         int32 offset = 0;
         ParamValue value = 0;
         if (queue->getPoint(p, offset, value) != kResultTrue) continue;
-        arrived(bus,
-                midiParamEvent(
-                    channel, controller, value,
-                    std::min(static_cast<uint32_t>(std::max(0, offset)), last)),
-                engine);
+        const uint32_t at = std::min(static_cast<uint32_t>(std::max(0, offset)), last);
+        if (bus == 0) {
+          addEvent(midiParamEvent(channel, controller, value, at));
+        } else {
+          RemoteEvent event;
+          event.size = midiParamBytes(channel, controller, value, event.bytes);
+          event.at = engine.samplePosition() + at;
+          engine.pushRemote(event);
+        }
       }
       continue;
     }
@@ -841,47 +829,73 @@ void Plugin::takeEvents(ProcessData& data, Engine& engine,
   IEventList* events = data.inputEvents;
   if (events == nullptr) return;
   const uint32_t last = frames > 0 ? frames - 1 : 0;
+  const bool hasRemote = !settings_.remoteInput.empty();
   const int32 count = events->getEventCount();
   for (int32 i = 0; i < count; ++i) {
     Event e{};
     if (events->getEvent(i, e) != kResultOk) continue;
     const uint32_t offset =
         std::min(static_cast<uint32_t>(std::max(0, e.sampleOffset)), last);
-    const uint32_t bus =
-        hasRemoteInput_ && e.busIndex == static_cast<int32>(kRemoteInput)
-            ? kRemoteInput
-            : kGraphInput;
+    // The second input: to the editor, with the position of the graph.
+    if (hasRemote && e.busIndex == 1) {
+      takeRemote(e, engine.samplePosition() + offset, engine);
+      continue;
+    }
     switch (e.type) {
       case Event::kNoteOnEvent: {
         const uint32_t channel = static_cast<uint32_t>(e.noteOn.channel) & 0xF;
         const uint32_t pitch = static_cast<uint32_t>(e.noteOn.pitch);
         // A note on without velocity is a note off, as in MIDI.
-        arrived(bus,
-                e.noteOn.velocity > 0
-                    ? noteOnEvent(channel, pitch, e.noteOn.velocity, offset)
-                    : noteOffEvent(channel, pitch, 0, offset),
-                engine);
+        addEvent(e.noteOn.velocity > 0
+                     ? noteOnEvent(channel, pitch, e.noteOn.velocity, offset)
+                     : noteOffEvent(channel, pitch, 0, offset));
         break;
       }
       case Event::kNoteOffEvent:
-        arrived(bus,
-                noteOffEvent(static_cast<uint32_t>(e.noteOff.channel) & 0xF,
-                             static_cast<uint32_t>(e.noteOff.pitch),
-                             e.noteOff.velocity, offset),
-                engine);
+        addEvent(noteOffEvent(static_cast<uint32_t>(e.noteOff.channel) & 0xF,
+                              static_cast<uint32_t>(e.noteOff.pitch),
+                              e.noteOff.velocity, offset));
         break;
       case Event::kPolyPressureEvent:
-        arrived(bus,
-                polyPressureEvent(
-                    static_cast<uint32_t>(e.polyPressure.channel) & 0xF,
-                    static_cast<uint32_t>(e.polyPressure.pitch),
-                    e.polyPressure.pressure, offset),
-                engine);
+        addEvent(polyPressureEvent(
+            static_cast<uint32_t>(e.polyPressure.channel) & 0xF,
+            static_cast<uint32_t>(e.polyPressure.pitch),
+            e.polyPressure.pressure, offset));
         break;
       default:
         break;
     }
   }
+}
+
+// A note or the pressure of a key that arrived at the second input.
+void Plugin::takeRemote(const Event& e, int64_t at,
+                        Engine& engine) AUD_VST3_NONBLOCKING {
+  RemoteEvent event;
+  event.size = 3;
+  event.at = at;
+  switch (e.type) {
+    case Event::kNoteOnEvent:
+      event.bytes[0] = static_cast<uint8_t>((e.noteOn.velocity > 0 ? 0x90 : 0x80) |
+                                            (e.noteOn.channel & 0x0F));
+      event.bytes[1] = static_cast<uint8_t>(e.noteOn.pitch & 0x7F);
+      event.bytes[2] = static_cast<uint8_t>(
+          e.noteOn.velocity > 0 ? std::max<uint32_t>(1, sevenBits(e.noteOn.velocity)) : 0);
+      break;
+    case Event::kNoteOffEvent:
+      event.bytes[0] = static_cast<uint8_t>(0x80 | (e.noteOff.channel & 0x0F));
+      event.bytes[1] = static_cast<uint8_t>(e.noteOff.pitch & 0x7F);
+      event.bytes[2] = static_cast<uint8_t>(sevenBits(e.noteOff.velocity));
+      break;
+    case Event::kPolyPressureEvent:
+      event.bytes[0] = static_cast<uint8_t>(0xA0 | (e.polyPressure.channel & 0x0F));
+      event.bytes[1] = static_cast<uint8_t>(e.polyPressure.pitch & 0x7F);
+      event.bytes[2] = static_cast<uint8_t>(sevenBits(e.polyPressure.pressure));
+      break;
+    default:
+      return;
+  }
+  engine.pushRemote(event);
 }
 
 // Where the block renders to. An output that is off may have no buffers: the
@@ -966,7 +980,9 @@ void Plugin::takeTransport(ProcessData& data, Engine& engine,
 uint32 PLUGIN_API Plugin::getLatencySamples() { return latency_; }
 
 uint32 PLUGIN_API Plugin::getTailSamples() {
-  // Its editor plays outputs and hears an input while nothing sounds.
+  // An editor plays at the outputs and hears the second input while the track
+  // is silent, and one that stays plays at any time; the DAW must not stop
+  // processing.
   if (settings_.playsSilently()) return kInfiniteTail;
   const uint32_t tail = tail_.load();
   return tail > 0 ? tail : kNoTail;
@@ -1083,8 +1099,9 @@ void Plugin::connectEditor(const void* owner, int64_t version, EditorSender send
           postToUi(alive, [send, droppable, json = std::move(json)] {
             send(json, droppable);
           });
-        },
-        version, &editorMidi_);
+        });
+    // What its MIDI lost, for an editor that knows the message.
+    if (version >= kPortsProtocolVersion) session_->watchMidi(&editorMidi_);
   }
   session_->setHearsTransport(true);
 }
@@ -1104,13 +1121,13 @@ void Plugin::disconnectEditor(const void* owner) {
 }
 
 // .............................................................................
-bool Plugin::editorMessage(const void* owner, const aud::Json& json) {
-  const aud::Json* type = json.find("type");
+bool Plugin::editorMessage(const void* owner, const aud::Json& message) {
+  const aud::Json* type = message.find("type");
   if (type == nullptr || !type->isString()) return false;
   const std::string& kind = type->string;
   if (kind == "settings") {
     // The settings of the instance, kept with the project (ticket 38).
-    const aud::Json* settings = json.find("settings");
+    const aud::Json* settings = message.find("settings");
     if (settings != nullptr && settings->isString() &&
         !setEditorSettings(settings->string)) {
       logError("The editor's settings are too long");
@@ -1121,11 +1138,11 @@ bool Plugin::editorMessage(const void* owner, const aud::Json& json) {
   // Nobody would end the notes of another one.
   if (owner != editorOwner_ || engine_ == nullptr) return true;
   if (kind == "graph") {
-    if (session_ != nullptr) session_->receive(json);
+    if (session_ != nullptr) session_->receive(message);
   } else if (kind == "midi") {
-    editorMidi(json);
+    editorMidi(message);
   } else {
-    editorPortNames(json);
+    editorPortNames(message);
   }
   return true;
 }
@@ -1133,26 +1150,24 @@ bool Plugin::editorMessage(const void* owner, const aud::Json& json) {
 // MIDI 1.0 bytes the editor played: their channel voice messages play with the
 // next block, or at the sample position `at` of the graph, and leave through the
 // event output, so that a MIDI track records them; with `hostOnly` they only
-// leave, with `port` at this further output.
-void Plugin::editorMidi(const aud::Json& json) {
-  const std::optional<std::vector<uint8_t>> bytes = midiBytesOf(json);
+// leave, with a `port` from 1 on they only leave at that further output.
+void Plugin::editorMidi(const aud::Json& message) {
+  const std::optional<std::vector<uint8_t>> bytes = midiBytesOf(message);
   if (!bytes) return;
   uint32_t port = 0;
-  const aud::Json* named = json.find("port");
-  if (named != nullptr && !named->isNull()) {
+  if (const aud::Json* named = message.find("port"); named != nullptr && !named->isNull()) {
     // What names no output of the instance is refused, not played elsewhere.
     constexpr uint32_t kNoPort = std::numeric_limits<uint32_t>::max();
     port = static_cast<uint32_t>(
-        integerIn(json, "port", 1, kMaxMidiPorts).value_or(kNoPort));
+        integerIn(message, "port", 1, kMaxMidiPorts).value_or(kNoPort));
   }
   const bool isTaken = editorMidi_.play(
       *bytes,
-      integerIn(json, "at", std::numeric_limits<int64_t>::min(),
+      integerIn(message, "at", std::numeric_limits<int64_t>::min(),
                 std::numeric_limits<int64_t>::max()),
-      isTrue(json, "hostOnly"), engine_->samplePosition(), sampleRate_, port);
-  // A session counts and logs what is refused; an old editor has none.
+      isTrue(message, "hostOnly"), engine_->samplePosition(), sampleRate_, port);
   const int64_t now = aud_clock_now_ns();
-  if (!isTaken && session_ == nullptr && now - midiLoggedNs_ >= kMidiLogPeriodNs) {
+  if (!isTaken && now - midiLoggedNs_ >= kMidiLogPeriodNs) {
     midiLoggedNs_ = now;
     logError("The editor's MIDI overflowed");
   }
@@ -1170,21 +1185,44 @@ void Plugin::editorMidi(const aud::Json& json) {
 #endif
 }
 
-void Plugin::editorPortNames(const aud::Json& json) {
-  const std::optional<std::vector<std::string>> names = namesOf(json);
-  const Ports::Change change =
-      names ? ports_.rename(*names) : Ports::Change::refused;
-  if (change == Ports::Change::refused) {
-    logError("The editor sent " +
-             (names ? std::to_string(names->size()) : std::string("no")) +
-             " names for " + std::to_string(ports_.count()) + " MIDI outputs");
+void Plugin::editorPortNames(const aud::Json& message) {
+  const std::optional<std::vector<std::string>> names = namesOf(message);
+  if (!names) {
+    logError("The editor's port names are no list of texts");
+    return;
   }
-  if (change != Ports::Change::renamed) return;
-  renameOutputs();
-  announceNames();
+  bool changed = false;
+  std::string error;
+  if (!ports_->set(*names, &changed, &error)) {
+    logError("The editor's port names are refused: " + error);
+    return;
+  }
+  if (!changed) return;
+  applyPortNames();
+  announcePortNames();
+}
+
+void Plugin::describe(aud::Json* welcome) const {
+  welcome->set("midiPorts", aud::Json::ofNumber(settings_.midiPorts));
+  welcome->set("hasRemoteInput", aud::Json::ofBool(!settings_.remoteInput.empty()));
+  welcome->set("editorStays", aud::Json::ofBool(settings_.keepsEditor));
+}
+
+void Plugin::applyPortNames() {
+  BusList* outputs = getBusList(kEvent, kOutput);
+  if (outputs == nullptr) return;
+  for (uint32_t port = 1; port <= ports_->count() && port < outputs->size(); ++port) {
+    (*outputs)[port]->setName(utf16(ports_->name(port)));
+  }
+}
+
+void Plugin::announcePortNames() {
+  IComponentHandler* handler = getComponentHandler();
+  if (handler == nullptr) return;
+  handler->restartComponent(kIoTitlesChanged);
   // The DAW offers to save the project with them.
-  if (FUnknownPtr<IComponentHandler2> handler(getComponentHandler()); handler) {
-    handler->setDirty(true);
+  if (FUnknownPtr<IComponentHandler2> handler2(handler); handler2) {
+    handler2->setDirty(true);
   }
 }
 
@@ -1192,16 +1230,19 @@ tresult PLUGIN_API Plugin::getMidiControllerAssignment(int32 busIndex,
                                                        int16 channel,
                                                        CtrlNumber controller,
                                                        ParamID& id) {
-  if (busIndex < 0 || busIndex >= static_cast<int32>(kMidiInputs) || channel < 0 ||
-      channel >= static_cast<int16>(kMidiChannels) || controller < 0 ||
-      controller >= static_cast<CtrlNumber>(kMidiControllers)) {
+  // The first input, and the second one where it is.
+  if (busIndex < 0 || static_cast<uint32_t>(busIndex) >= kMidiParamBuses ||
+      channel < 0 || channel >= static_cast<int16>(kMidiChannels) ||
+      controller < 0 || controller >= static_cast<CtrlNumber>(kMidiControllers)) {
     return kResultFalse;
   }
-  const auto bus = static_cast<uint32_t>(busIndex);
-  const auto midiChannel = static_cast<uint32_t>(channel);
-  const auto midiController = static_cast<uint32_t>(controller);
-  if (!hasMidiParam(bus, midiChannel, midiController)) return kResultFalse;
-  id = midiParamId(midiChannel, midiController, bus);
+  const uint32_t bus = static_cast<uint32_t>(busIndex);
+  if (!hasMidiParam(bus, static_cast<uint32_t>(channel),
+                    static_cast<uint32_t>(controller))) {
+    return kResultFalse;
+  }
+  id = midiParamId(static_cast<uint32_t>(channel),
+                   static_cast<uint32_t>(controller), bus);
   return kResultTrue;
 }
 

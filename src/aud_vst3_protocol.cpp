@@ -144,9 +144,7 @@ Json welcomeOf(Plugin& plugin, const Json* place) {
   welcome.set("presets", presetsOf(plugin));
   welcome.set("preset", number(plugin.preset()));
   welcome.set("settings", Json::ofString(plugin.editorSettings()));
-  welcome.set("midiPorts", number(settings.midiPorts));
-  welcome.set("hasRemoteInput", Json::ofBool(!settings.remoteInput.empty()));
-  welcome.set("editorStays", Json::ofBool(settings.keepsEditor));
+  plugin.describe(&welcome);
   const std::pair<const char*, double> geometry[] = {
       {"width", settings.editorWidth}, {"height", settings.editorHeight}, {"scale", 1}};
   for (const auto& [key, fallback] : geometry) {

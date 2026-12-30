@@ -13,14 +13,18 @@
 //   node scripts/host.js                       the example plugin, built first
 //   node scripts/host.js --graph                the plugin of test/host/graph,
 //     whose editor changes the graph while blocks render
-//   node scripts/host.js --ports                the plugin of test/host/ports,
-//     whose editor names and plays its MIDI outputs and answers its second MIDI
-//     input; on macOS and Windows
-//   node scripts/host.js --stays                the same plugin, whose editor stays
-//     with its instance: it starts without a view, views come and go, it comes back
-//     after a crash and ends with the instance and with the host
 //   node scripts/host.js <bundle.vst3> [--wav <dir>] [--presets n]
 //     [--realtime-seconds s] [--editor s [--snapshot <png>] [--click x,y]]
+//   node scripts/host.js --ports                the plugin of test/host/ports
+//     with 64 outputs and a second input, whose editor test/host/port_editor.dart
+//     names, plays and answers; the checks of test/host/aud_vst3_port_checks.cpp
+//   node scripts/host.js --stays                the same plugin, whose editor
+//     test/host/stay_editor.dart stays with its instance: it starts without a view,
+//     views come and go, it comes back after a crash and ends with the instance and
+//     with the host; the checks of test/host/aud_vst3_stay_checks.cpp
+//
+// --ports and --stays run on macOS and Windows, where the host is
+// test/host/aud_vst3_host_win.cpp; the others on macOS.
 
 'use strict';
 
@@ -35,7 +39,7 @@ const {
   windows,
   targetFlags,
   sdkFlags,
-  forPlatform,
+  hostSources,
   run,
   hashOf,
   compileAll,
@@ -65,12 +69,10 @@ const hostSdkSources = [
   'public.sdk/source/common/commonstringconvert.cpp',
   'public.sdk/source/common/memorystream.cpp',
   'public.sdk/source/common/threadchecker_mac.mm',
-  'public.sdk/source/common/threadchecker_win32.cpp',
   'public.sdk/source/vst/hosting/eventlist.cpp',
   'public.sdk/source/vst/hosting/hostclasses.cpp',
   'public.sdk/source/vst/hosting/module.cpp',
   'public.sdk/source/vst/hosting/module_mac.mm',
-  'public.sdk/source/vst/hosting/module_win32.cpp',
   'public.sdk/source/vst/hosting/parameterchanges.cpp',
   'public.sdk/source/vst/hosting/pluginterfacesupport.cpp',
   'public.sdk/source/vst/hosting/processdata.cpp',
@@ -78,110 +80,163 @@ const hostSdkSources = [
   'public.sdk/source/vst/vstinitiids.cpp',
 ];
 
-// Compiles `files` with the hosting classes of the SDK and links them into the
-// program `name`, which finds `frameworks` on macOS; returns its path.
-async function buildHostProgram(name, files, frameworks = []) {
+// The checks both hosts run.
+const checkSources = ['aud_vst3_port_checks.cpp', 'aud_vst3_stay_checks.cpp'];
+
+async function buildHost() {
   const flags = [
     ...targetFlags,
     '-O2',
     '-DRELEASE=1',
     '-DSMTG_USE_STDATOMIC_H=1',
-    ...sdkFlags,
-    ...(windows ? ['-DNOMINMAX', '-D_CRT_SECURE_NO_WARNINGS'] : []),
     '-I',
     sdkDir,
   ];
-  const sources = [
-    ...hostSdkSources.filter(forPlatform).map((file) => path.join(sdkDir, file)),
-    ...files,
+  const hostDir = path.join(root, 'test', 'host');
+  const files = [
+    ...hostSdkSources.map((file) => path.join(sdkDir, file)),
+    ...[...checkSources, 'aud_vst3_host.mm'].map((file) => path.join(hostDir, file)),
   ];
   const objDir = path.join(buildDir, 'host');
-  const headers = headersHash([sdkDir, path.join(root, 'test', 'host')]);
-  const objects = await compileAll('clang++', flags, sources, objDir, headers);
-  const binary = path.join(objDir, `${name}-${hashOf(objects)}${windows ? '.exe' : ''}`);
+  const headers = headersHash([sdkDir, hostDir]);
+  const objects = await compileAll('clang++', flags, files, objDir, headers);
+  const binary = path.join(objDir, `aud_vst3_host-${hashOf(objects)}`);
   if (!fs.existsSync(binary)) {
     run('clang++', [
       ...targetFlags,
       '-o',
       binary,
       ...objects,
-      ...(windows
-        ? ['-fuse-ld=lld', '-lole32', '-lshell32', '-luser32', '-lwinmm']
-        : ['Cocoa', ...frameworks].flatMap((framework) => ['-framework', framework])),
+      '-framework',
+      'Cocoa',
+      '-framework',
+      'IOSurface',
+      '-framework',
+      'QuartzCore',
+      '-framework',
+      'ImageIO',
     ]);
   }
   return binary;
 }
 
-// The test host of the platform, with the checks both share.
-function buildHost() {
-  const files = ['aud_vst3_port_checks.cpp', windows ? 'aud_vst3_host_win.cpp' : 'aud_vst3_host.mm'];
-  return buildHostProgram(
-    'aud_vst3_host',
-    files.map((file) => path.join(root, 'test', 'host', file)),
-    ['IOSurface', 'QuartzCore', 'ImageIO'],
-  );
-}
-
-// The plugin of test/host/<name> with its editor, which Dart compiles from
-// `source` into a program without a window; returns the bundle. On macOS the
-// editor is the app plugin.json names, inside the bundle; on Windows a program
-// next to it, where plugin.json leads then.
-// `changes` are keys of plugin.json this run has otherwise.
-async function editorPlugin({ name, source, out: outName = name, changes = {} }) {
-  const out = path.join(buildDir, outName);
-  const original = path.join(root, 'test', 'host', name);
-  const settings = {
-    ...JSON.parse(fs.readFileSync(path.join(original, 'plugin.json'), 'utf8')),
-    ...changes,
-  };
-  const editor = path.basename(settings.editor, '.app');
-  fs.mkdirSync(out, { recursive: true });
-  const folder = path.join(out, 'plugin');
-  fs.cpSync(original, folder, { recursive: true });
-  const config = path.join(folder, 'plugin.json');
-  if (windows) settings.editor = `containing-folder:${editor}.exe`;
-  fs.writeFileSync(config, JSON.stringify(settings, null, 2));
-  if (windows) {
-    run('dart', ['compile', 'exe', source, '-o', path.join(out, `${editor}.exe`)]);
-    return build(parseArgs(['--config', config, '--out', out]));
-  }
-  const app = path.join(out, `${editor}.app`);
+// Compiles the editor `source` of test/host with Dart into the app `name` without
+// a window in `out`; returns the app.
+function buildEditorApp(out, name, source) {
+  const app = path.join(out, `${name}.app`);
   const contents = path.join(app, 'Contents');
   fs.rmSync(app, { recursive: true, force: true });
   fs.mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
-  run('dart', ['compile', 'exe', source, '-o', path.join(contents, 'MacOS', editor)]);
+  run('dart', [
+    'compile',
+    'exe',
+    path.join(root, 'test', 'host', source),
+    '-o',
+    path.join(contents, 'MacOS', name),
+  ]);
   fs.writeFileSync(
     path.join(contents, 'Info.plist'),
     `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>${editor}</string>
-<key>CFBundleIdentifier</key><string>com.example.audAudioVst3${editor}</string>
+<key>CFBundleExecutable</key><string>${name}</string>
+<key>CFBundleIdentifier</key><string>com.example.audAudioVst3${name}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 `,
   );
   run('codesign', ['--force', '--sign', '-', app]);
+  return app;
+}
+
+// The plugin of test/host/graph with its editor; returns the bundle.
+async function graphPlugin() {
+  const out = path.join(buildDir, 'graph');
+  const app = buildEditorApp(out, 'GraphEditor', 'graph_editor.dart');
+  const config = path.join(root, 'test', 'host', 'graph', 'plugin.json');
   return build(parseArgs(['--config', config, '--out', out, '--editor', app]));
 }
 
-// The checks with an editor of their own: their plugin and its editor.
-const sourceOf = (file) => path.join(root, 'test', 'host', file);
-const editorChecks = {
-  '--graph': { name: 'graph', source: sourceOf('graph_editor.dart') },
-  '--ports': { name: 'ports', source: sourceOf('port_editor.dart') },
+async function buildWindowsHost() {
+  const flags = [
+    ...targetFlags,
+    '-O2',
+    '-DRELEASE=1',
+    '-DSMTG_USE_STDATOMIC_H=1',
+    '-DNOMINMAX',
+    '-D_CRT_SECURE_NO_WARNINGS',
+    ...sdkFlags,
+    '-I',
+    sdkDir,
+  ];
+  const hostDir = path.join(root, 'test', 'host');
+  const headers = headersHash([sdkDir, hostDir]);
+  const objDir = path.join(buildDir, 'host-win');
+  const objects = [
+    ...(await compileAll('clang++', flags, hostSources(), path.join(objDir, 'sdk'), headers)),
+    ...(await compileAll(
+      'clang++',
+      flags,
+      [...checkSources, 'aud_vst3_host_win.cpp'].map((file) => path.join(hostDir, file)),
+      path.join(objDir, 'host'),
+      headers,
+    )),
+  ];
+  const binary = path.join(objDir, 'aud_vst3_host_win.exe');
+  const libraries = ['ole32', 'shell32', 'user32', 'winmm'].map((library) => `-l${library}`);
+  run('clang++', [...targetFlags, '-fuse-ld=lld', '-o', binary, ...objects, ...libraries]);
+  return binary;
+}
+
+// The runs with the plugin of test/host/ports: its editor, and the keys of its
+// plugin.json that are others.
+const portRuns = {
+  '--ports': { out: 'ports', editor: 'PortEditor', source: 'port_editor.dart', changes: {} },
   '--stays': {
-    name: 'ports',
-    source: sourceOf('port_editor.dart'),
     out: 'stays',
+    editor: 'StayEditor',
+    source: 'stay_editor.dart',
     changes: {
-      name: 'Aud Stays Test',
-      bundleId: 'com.example.audAudioVst3StaysTest',
-      classId: '41554433455841504C45000000000004',
+      name: 'Aud Stays',
+      bundleId: 'com.example.audAudioVst3Stays',
+      classId: '41554433504F52545300000000000002',
       editorLifetime: 'instance',
     },
   },
 };
+
+// The plugin of test/host/ports for one of portRuns with its editor, which Dart
+// compiles: into an app inside the bundle on macOS, into an executable next to the
+// plugin's binary on Windows; returns the bundle.
+async function portsPlugin({ out: outName, editor, source, changes }) {
+  const out = path.join(buildDir, outName);
+  fs.mkdirSync(out, { recursive: true });
+  const original = path.join(root, 'test', 'host', 'ports');
+  for (const file of ['document.json', 'presets.json']) {
+    fs.copyFileSync(path.join(original, file), path.join(out, file));
+  }
+  const config = {
+    ...JSON.parse(fs.readFileSync(path.join(original, 'plugin.json'), 'utf8')),
+    ...changes,
+    editor: windows ? `bundle:Contents/x86_64-win/${editor}.exe` : `${editor}.app`,
+  };
+  const configFile = path.join(out, 'plugin.json');
+  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  const args = ['--config', configFile, '--out', out];
+  if (!windows) {
+    return build(parseArgs([...args, '--editor', buildEditorApp(out, editor, source)]));
+  }
+  const bundle = await build(parseArgs(args));
+  // dart is a batch file on Windows, which only a shell starts.
+  const binary = path.join(bundle, 'Contents', 'x86_64-win', `${editor}.exe`);
+  const compiled = spawnSync(
+    'dart',
+    ['compile', 'exe', path.join(root, 'test', 'host', source), '-o', binary]
+      .map((arg) => `"${arg}"`),
+    { stdio: 'inherit', shell: true },
+  );
+  if (compiled.status !== 0) throw new Error('The test editor does not compile');
+  return bundle;
+}
 
 // Whether the process `pid` runs.
 function isRunning(pid) {
@@ -216,29 +271,35 @@ async function endsWithItsHost(binary, bundle, log) {
 
 async function main() {
   let args = process.argv.slice(2);
-  const checks = editorChecks[args[0]];
-  if (checks) {
-    if (windows && args[0] === '--graph') {
-      throw new Error(`${args[0]} runs on macOS only`);
-    }
-    const log = path.join(buildDir, checks.out ?? checks.name, 'editor.log');
-    const bundle = await editorPlugin(checks);
-    const binary = await buildHost();
+  const portRun = portRuns[args[0]];
+  if (portRun) {
+    const bundle = await portsPlugin(portRun);
+    const log = path.join(buildDir, portRun.out, 'editor.log');
+    const binary = await (windows ? buildWindowsHost() : buildHost());
     fs.rmSync(log, { force: true });
     const result = spawnSync(binary, [bundle, args[0], log], {
       stdio: 'inherit',
       env: { ...process.env, AUD_VST3_LOG: log },
     });
     if (result.status !== 0 && fs.existsSync(log)) {
-      // The end tells what went wrong; the checks print a lot.
-      console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-60).join('\n'));
+      console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-40).join('\n'));
     }
     const passed =
       result.status === 0 &&
       (args[0] !== '--stays' || (await endsWithItsHost(binary, bundle, log)));
     process.exit(passed ? 0 : 1);
   }
-  if (windows) throw new Error('On Windows the host runs --ports and --stays only');
+  if (args[0] === '--graph') {
+    const log = path.join(buildDir, 'graph', 'editor.log');
+    const bundle = await graphPlugin();
+    fs.rmSync(log, { force: true });
+    const result = spawnSync(await buildHost(), [bundle, '--graph', log], {
+      stdio: 'inherit',
+      env: { ...process.env, AUD_VST3_LOG: log },
+    });
+    if (result.status !== 0 && fs.existsSync(log)) console.log(fs.readFileSync(log, 'utf8'));
+    process.exit(result.status ?? 1);
+  }
   if (args.length === 0 || args[0].startsWith('--')) {
     const bundle = await build(parseArgs([]));
     args = [bundle, '--fixtures', path.join(root, 'test', 'host', 'fixtures'), ...args];
@@ -251,11 +312,7 @@ async function main() {
   process.exit(result.status ?? 1);
 }
 
-module.exports = { buildHostProgram };
-
-if (require.main === module) {
-  main().catch((error) => {
-    console.error(error.message);
-    process.exit(1);
-  });
-}
+main().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});

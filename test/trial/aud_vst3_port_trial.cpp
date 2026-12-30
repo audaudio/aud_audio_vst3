@@ -4,32 +4,27 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
-// A plugin that asks a DAW questions: a VST3 instrument with 64 MIDI outputs
-// behind "MIDI Out" and two further MIDI inputs, which writes down what the DAW
-// does with them. It is no part of the shell and shares no code with it.
-// scripts/trial.js builds it for macOS and Windows and installs it.
+// A test instrument for a look in a DAW: what a host does with many MIDI
+// outputs, a second MIDI input and many audio inputs of an instrument. It is
+// no part of the shell and calls nothing of a platform; scripts/trial.js
+// builds it for macOS and Windows.
 //
-// It is there four times, as a DAW counts the buses of a plugin before it loads
-// a state: "Aud Port Trial" without an audio input, and "Aud Port Trial 2 In",
-// "16 In" and "64 In" with as many stereo side-chain inputs.
-//
-// Its inputs are "MIDI In", "Trial Remote A" (an auxiliary bus) and "Trial
-// Remote B" (a main one); one look shows which kind a DAW offers.
-//
-// It has no window. Its switches are parameters, which the generic view of a
-// DAW shows, and all of them are in the state:
-// - Names: other names for all outputs, told to the DAW while it runs
-// - Notes: a note per beat at every output, its pitch 35 + the output
-// - Controllers: a CC 1 and a pitch bend per beat at every output
-// - Controller Way: these leave as events, or as parameters IMidiMapping2
-//   assigns to controllers of an output
-// - Tail: infinite or none, asked by a DAW that saves work on a silent plugin
-// - Ping Output, with audio inputs only: this output plays a note a second
-// - Input Names, with audio inputs only: other names for them
-// The parameters "Level <n>" show what arrives at audio input n.
-//
-// It is silent. The log is AudPortTrial.log in the home folder of the user, or
-// the file AUD_PORT_TRIAL_LOG names.
+// - Buses: "MIDI Out" and 64 further outputs, "Port 1" to "Port 64";
+//   "MIDI In" and two more inputs, "Trial Remote A" as an auxiliary and
+//   "Trial Remote B" as a main bus, so that one look shows which kind a host
+//   offers. The variants with inputs add that many stereo side-chain inputs
+// - Switches, as parameters in the generic view of the host and in the
+//   state: new names for all outputs, a note per beat at every output, a
+//   controller and a pitch bend per beat at every output, the tail; in the
+//   variants with inputs the output that plays a note every second and new
+//   names for the inputs
+// - Read-outs: the level of every audio input, as parameters the host cannot
+//   set
+// - The log, AudPortTrial.log in the home folder of the user: every question
+//   of the host for buses, names, mappings and the tail, every bus it
+//   switches, every announcement and its answer; per second the calls of
+//   process and the events per bus in and out; the frames between a note and
+//   the first level at an input
 
 #include <algorithm>
 #include <array>
@@ -40,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -49,190 +45,200 @@
 #include "base/source/fstreamer.h"
 #include "base/source/timer.h"
 #include "pluginterfaces/base/ibstream.h"
+#include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstmidimapping2.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "pluginterfaces/vst/vsttypes.h"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
-
-namespace aud_vst3_trial {
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-// The outputs behind "MIDI Out", and the event inputs.
-constexpr int32 kOutputs = 64;
-constexpr int32 kEventInputs = 3;
+namespace aud_vst3_trial {
 
+// #############################################################################
+// The numbers of the trial.
+
+constexpr int32 kPorts = 64;
+constexpr int32 kRemoteBuses = 2;
 constexpr int32 kChannels = 16;
+// Controllers 0 to 127, channel pressure, pitch bend.
 constexpr int32 kControllers = 130;
 
-// A level below this is silence.
-constexpr float kAudible = 0.001f;
-
-// The parameters: the switches, the levels, the controllers of the inputs A and
-// B, and two controllers per output for the way through parameters.
-enum Param : ParamID {
-  kNames = 1,
-  kNotes = 2,
-  kControllersOn = 3,
-  kControllerWay = 4,
-  kTail = 5,
-  kPingOutput = 6,
-  kInputNames = 7,
-  kLevels = 100,
-  kInputControllers = 0x10000,
-  kOutputControllers = 0x20000,
+enum ParamIds : ParamID {
+  kRename = 0,
+  kNotes = 1,
+  kCcs = 2,
+  kTail = 3,
+  kNoteOutput = 4,
+  kRenameInputs = 5,
+  kLevel0 = 100,
+  kRemote0 = 10000,
 };
 
-// The states a switch has at most.
-constexpr int32 kNameSets = 3;
+// The hidden parameter of a controller at a remote input; bus 1 or 2.
+ParamID remoteParam(int32 bus, int32 channel, int32 controller) {
+  return kRemote0 +
+         static_cast<ParamID>(((bus - 1) * kChannels + channel) * kControllers +
+                              controller);
+}
 
-// #############################################################################
-// The log all instances of the process share.
-class Log {
- public:
-  // ...........................................................................
-  // The log of the process.
-  static Log& shared() {
-    static Log log;
-    return log;
+std::string utf8(const String128 text) {
+  std::string out;
+  for (int i = 0; i < 128 && text[i] != 0; ++i) {
+    out.push_back(text[i] < 128 ? static_cast<char>(text[i]) : '?');
   }
+  return out;
+}
 
-  // ...........................................................................
-  // Writes a line with the seconds since the first one.
-  void write(const std::string& line) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (file_ == nullptr) return;
-    const double seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start_)
-            .count();
-    std::fprintf(file_, "%10.3f  %s\n", seconds, line.c_str());
-    std::fflush(file_);
-  }
-
- private:
-  Log() : start_(std::chrono::steady_clock::now()) {
-    std::string path;
-    if (const char* named = std::getenv("AUD_PORT_TRIAL_LOG")) {
-      path = named;
-    } else {
-      const char* home = std::getenv("USERPROFILE");
-      if (home == nullptr) home = std::getenv("HOME");
-      if (home != nullptr) path = std::string(home) + "/AudPortTrial.log";
-    }
-    if (!path.empty()) file_ = std::fopen(path.c_str(), "a");
-    if (file_ != nullptr) std::fputs("---- the plugin is loaded\n", file_);
-  }
-
-  std::mutex mutex_;
-  std::FILE* file_ = nullptr;
-  std::chrono::steady_clock::time_point start_;
-};
-
-// #############################################################################
-// What the realtime thread tells the log: an event that came in, or an audio
-// input that hears a note.
-struct Record {
-  enum Kind : uint8_t { kEvent, kParameter, kHeard };
-  Kind kind = kEvent;
-  int32 bus = 0;
-  uint8_t status = 0;
-  int32 channel = 0;
-  int32 data = 0;
-  double value = 0;
-  int64 frame = 0;
-};
-
-// #############################################################################
-// A ring of one writer and one reader; what finds no room is counted.
-class Records {
- public:
-  // ...........................................................................
-  // [realtime]
-  void push(const Record& record) {
-    const uint32_t tail = tail_.load(std::memory_order_relaxed);
-    if (tail - head_.load(std::memory_order_acquire) >= kSize) {
-      lost_.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    slots_[tail % kSize] = record;
-    tail_.store(tail + 1, std::memory_order_release);
-  }
-
-  // ...........................................................................
-  // The next record; false when there is none.
-  bool pop(Record* record) {
-    const uint32_t head = head_.load(std::memory_order_relaxed);
-    if (head == tail_.load(std::memory_order_acquire)) return false;
-    *record = slots_[head % kSize];
-    head_.store(head + 1, std::memory_order_release);
-    return true;
-  }
-
-  // ...........................................................................
-  // What was lost since the last call.
-  uint32_t takeLost() { return lost_.exchange(0, std::memory_order_relaxed); }
-
- private:
-  static constexpr uint32_t kSize = 1024;
-  std::array<Record, kSize> slots_{};
-  std::atomic<uint32_t> head_{0};
-  std::atomic<uint32_t> tail_{0};
-  std::atomic<uint32_t> lost_{0};
-};
-
-// #############################################################################
-// ASCII as the names of the SDK.
-std::u16string wide(const std::string& text) {
+std::u16string utf16(const std::string& text) {
   return std::u16string(text.begin(), text.end());
 }
 
-std::string narrow(const TChar* text) {
-  std::string result;
-  for (int32 i = 0; i < 128 && text[i] != 0; ++i) {
-    result += text[i] < 128 ? static_cast<char>(text[i]) : '?';
-  }
-  return result;
-}
-
-const char* yes(bool value) { return value ? "yes" : "no"; }
+const char* directionOf(BusDirection dir) { return dir == kInput ? "in" : "out"; }
+const char* typeOf(MediaType type) { return type == kAudio ? "audio" : "event"; }
 
 // #############################################################################
-// The plugin; see above.
-class PortTrial : public SingleComponentEffect,
-                  public IMidiMapping,
-                  public IMidiMapping2,
-                  public ITimerCallback {
+// The log: lines from any thread, written by a thread of its own. The
+// realtime thread never waits for it; what it cannot put in is counted.
+//
+// The thread runs while an instance lives: the first one that is initialized
+// starts it, the last one that terminates ends it. So it is never joined
+// while the module is unloaded, which Windows does under its loader lock.
+class Log {
  public:
-  // ...........................................................................
-  // Creates the plugin with `inputs` stereo inputs.
-  explicit PortTrial(int32 inputs) : inputs_(inputs) {
-    static std::atomic<int32> next{1};
-    name_ = "#" + std::to_string(next.fetch_add(1)) + " (" +
-            std::to_string(inputs) + " in)";
-    processContextRequirements.needTempo().needTransportState();
+  Log() {
+    const char* home = std::getenv("USERPROFILE");
+    if (home == nullptr) home = std::getenv("HOME");
+    path_ = std::string(home != nullptr ? home : ".") + "/AudPortTrial.log";
+  }
+
+  // An instance begins.
+  void acquire() {
+    std::lock_guard<std::mutex> lock(users_);
+    if (count_++ == 0) {
+      stop_ = false;
+      writer_ = std::thread([this] { run(); });
+    }
+  }
+
+  // An instance ends; the last one writes what is left.
+  void release() {
+    std::lock_guard<std::mutex> lock(users_);
+    if (count_ == 0 || --count_ > 0) return;
+    {
+      std::lock_guard<std::mutex> inner(mutex_);
+      stop_ = true;
+    }
+    wake_.notify_one();
+    writer_.join();
+  }
+
+  // Any thread but the realtime one.
+  void line(const std::string& text) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    lines_.push_back(stamp() + text);
+  }
+
+  // The realtime thread: never waits.
+  void tryLine(const std::string& text) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+      lost_.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    lines_.push_back(stamp() + text);
+  }
+
+ private:
+  static std::string stamp() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(now);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now.time_since_epoch())
+                        .count() %
+                    1000;
+    std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &seconds);
+#else
+    localtime_r(&seconds, &local);
+#endif
+    char text[32];
+    std::snprintf(text, sizeof(text), "%02d:%02d:%02d.%03d ", local.tm_hour,
+                  local.tm_min, local.tm_sec, static_cast<int>(ms));
+    return text;
+  }
+
+  void run() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (true) {
+      wake_.wait_for(lock, std::chrono::milliseconds(250));
+      std::vector<std::string> lines;
+      lines.swap(lines_);
+      const bool stop = stop_;
+      lock.unlock();
+      const uint32_t lost = lost_.exchange(0, std::memory_order_relaxed);
+      if (!lines.empty() || lost > 0) {
+        if (std::FILE* file = std::fopen(path_.c_str(), "a")) {
+          for (const std::string& text : lines) {
+            std::fprintf(file, "%s\n", text.c_str());
+          }
+          if (lost > 0) {
+            std::fprintf(file, "%s(%u lines of the audio thread lost)\n",
+                         stamp().c_str(), lost);
+          }
+          std::fclose(file);
+        }
+      }
+      lock.lock();
+      if (stop) return;
+    }
+  }
+
+  std::string path_;
+  std::mutex users_;
+  int count_ = 0;
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::vector<std::string> lines_;
+  std::atomic<uint32_t> lost_{0};
+  bool stop_ = false;
+  std::thread writer_;
+};
+
+Log& trialLog() {
+  static Log instance;
+  return instance;
+}
+
+// #############################################################################
+// The instrument. `inputs` stereo side-chain inputs; 0 for the first variant.
+class Trial : public SingleComponentEffect,
+              public IMidiMapping,
+              public IMidiMapping2,
+              public ITimerCallback {
+ public:
+  // The outputs are active until the host switches one off.
+  Trial(const char* name, int32 inputs) : name_(name), inputs_(inputs) {
+    for (std::atomic<bool>& on : outputOn_) on.store(true);
   }
 
   // ...........................................................................
-  // Creates the variant for the factory: `context` is the number of its audio
-  // inputs.
-  static FUnknown* create(void* context) {
-    return static_cast<IAudioProcessor*>(
-        new PortTrial(static_cast<int32>(reinterpret_cast<intptr_t>(context))));
-  }
-
-  // ###########################################################################
-  // IPluginBase
-
   tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
     const tresult result = SingleComponentEffect::initialize(context);
     if (result != kResultOk) return result;
+    if (!logging_) trialLog().acquire();
+    logging_ = true;
+    say("initialize");
     addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
-    for (int32 i = 0; i < inputs_; ++i) {
-      addAudioInput(inputName(i).c_str(), SpeakerArr::kStereo, kAux, 0);
+    for (int32 k = 0; k < inputs_; ++k) {
+      addAudioInput(reinterpret_cast<const TChar*>(inputName(k).c_str()),
+                    SpeakerArr::kStereo, kAux, BusInfo::kDefaultActive);
     }
     addEventInput(STR16("MIDI In"), kChannels);
     addEventInput(STR16("Trial Remote A"), kChannels, kAux,
@@ -240,189 +246,159 @@ class PortTrial : public SingleComponentEffect,
     addEventInput(STR16("Trial Remote B"), kChannels, kMain,
                   BusInfo::kDefaultActive);
     addEventOutput(STR16("MIDI Out"), kChannels);
-    for (int32 i = 1; i <= kOutputs; ++i) {
-      addEventOutput(outputName(i).c_str(), kChannels, kAux,
-                     BusInfo::kDefaultActive);
+    for (int32 port = 1; port <= kPorts; ++port) {
+      addEventOutput(reinterpret_cast<const TChar*>(portName(port).c_str()),
+                     kChannels, kAux, BusInfo::kDefaultActive);
     }
-    addSwitches();
-    addControllers();
-    log("initialize");
-    writer_ = std::thread([this] { writeRecords(); });
+    addParameters();
     return kResultOk;
   }
 
   tresult PLUGIN_API terminate() SMTG_OVERRIDE {
-    log("terminate");
+    say("terminate");
     if (timer_ != nullptr) {
       timer_->stop();
       timer_->release();
       timer_ = nullptr;
     }
-    {
-      std::lock_guard<std::mutex> lock(writerMutex_);
-      stopping_ = true;
-    }
-    writerWakes_.notify_all();
-    if (writer_.joinable()) writer_.join();
-    return SingleComponentEffect::terminate();
+    const tresult result = SingleComponentEffect::terminate();
+    if (logging_) trialLog().release();
+    logging_ = false;
+    return result;
   }
 
-  // ###########################################################################
-  // IComponent
+  // ...........................................................................
+  // What a host asks of the buses.
 
   int32 PLUGIN_API getBusCount(MediaType type, BusDirection dir) SMTG_OVERRIDE {
     const int32 count = SingleComponentEffect::getBusCount(type, dir);
-    log(std::string("asks for the number of ") + kindOf(type, dir) + ": " +
-        std::to_string(count));
+    say(std::string("getBusCount ") + typeOf(type) + " " + directionOf(dir) +
+        " = " + std::to_string(count));
     return count;
   }
 
   tresult PLUGIN_API getBusInfo(MediaType type, BusDirection dir, int32 index,
-                                BusInfo& bus) SMTG_OVERRIDE {
+                                BusInfo& info) SMTG_OVERRIDE {
     const tresult result =
-        SingleComponentEffect::getBusInfo(type, dir, index, bus);
-    log(std::string("asks for ") + kindOf(type, dir) + " " +
-        std::to_string(index) + ": " +
-        (result == kResultOk ? narrow(bus.name) : std::string("none")));
+        SingleComponentEffect::getBusInfo(type, dir, index, info);
+    say(std::string("getBusInfo ") + typeOf(type) + " " + directionOf(dir) +
+        " " + std::to_string(index) + " = " +
+        (result == kResultOk
+             ? "\"" + utf8(info.name) + "\" " +
+                   (info.busType == kMain ? "main" : "aux") +
+                   ((info.flags & BusInfo::kDefaultActive) ? " active" : "")
+             : std::string("refused")));
     return result;
   }
 
   tresult PLUGIN_API activateBus(MediaType type, BusDirection dir, int32 index,
                                  TBool state) SMTG_OVERRIDE {
-    log(std::string("switches ") + kindOf(type, dir) + " " +
-        std::to_string(index) + (state ? " on" : " off"));
+    say(std::string("activateBus ") + typeOf(type) + " " + directionOf(dir) +
+        " " + std::to_string(index) + (state ? " on" : " off"));
+    if (type == kEvent && dir == kOutput && index >= 0 && index <= kPorts) {
+      outputOn_[index].store(state != 0, std::memory_order_relaxed);
+    }
     return SingleComponentEffect::activateBus(type, dir, index, state);
   }
 
+  tresult PLUGIN_API setBusArrangements(SpeakerArrangement* inputs,
+                                        int32 numIns,
+                                        SpeakerArrangement* outputs,
+                                        int32 numOuts) SMTG_OVERRIDE {
+    say("setBusArrangements " + std::to_string(numIns) + " in, " +
+        std::to_string(numOuts) + " out");
+    if (numIns != inputs_ || numOuts != 1) return kResultFalse;
+    for (int32 i = 0; i < numIns; ++i) {
+      if (inputs[i] != SpeakerArr::kStereo) return kResultFalse;
+    }
+    return outputs[0] == SpeakerArr::kStereo ? kResultOk : kResultFalse;
+  }
+
+  // ...........................................................................
+  // The life of an instance.
+
   tresult PLUGIN_API setActive(TBool state) SMTG_OVERRIDE {
-    log(state ? "is set active" : "is set inactive");
+    say(state ? "setActive on" : "setActive off");
     return SingleComponentEffect::setActive(state);
   }
 
-  tresult PLUGIN_API setState(IBStream* state) SMTG_OVERRIDE {
-    if (state == nullptr) return kInvalidArgument;
-    IBStreamer streamer(state, kLittleEndian);
-    uint32 magic = 0;
-    if (!streamer.readInt32u(magic) || magic != kStateMagic) return kResultFalse;
-    for (const ParamID id : switches()) {
-      double value = 0;
-      if (!streamer.readDouble(value)) return kResultFalse;
-      setParamNormalized(id, value);
-    }
-    // The names are the new ones when the call returns; the DAW is told behind
-    // it.
-    const bool isOther = renameOutputs() | renameInputs();
-    log(std::string("gets a state; the names are others: ") + yes(isOther));
-    if (isOther) announceLater();
+  tresult PLUGIN_API setProcessing(TBool state) SMTG_OVERRIDE {
+    say(state ? "setProcessing on" : "setProcessing off");
     return kResultOk;
-  }
-
-  tresult PLUGIN_API getState(IBStream* state) SMTG_OVERRIDE {
-    if (state == nullptr) return kInvalidArgument;
-    IBStreamer streamer(state, kLittleEndian);
-    if (!streamer.writeInt32u(kStateMagic)) return kResultFalse;
-    for (const ParamID id : switches()) {
-      if (!streamer.writeDouble(getParamNormalized(id))) return kResultFalse;
-    }
-    log("is asked for its state");
-    return kResultOk;
-  }
-
-  // ###########################################################################
-  // IAudioProcessor
-
-  tresult PLUGIN_API setBusArrangements(SpeakerArrangement* inputs, int32 numIns,
-                                        SpeakerArrangement* outputs,
-                                        int32 numOuts) SMTG_OVERRIDE {
-    log("is asked to take " + std::to_string(numIns) + " audio inputs and " +
-        std::to_string(numOuts) + " audio outputs");
-    const bool fits =
-        numIns <= inputs_ && numOuts == 1 &&
-        std::all_of(inputs, inputs + numIns,
-                    [](SpeakerArrangement a) { return a == SpeakerArr::kStereo; }) &&
-        outputs[0] == SpeakerArr::kStereo;
-    return fits ? kResultTrue : kResultFalse;
   }
 
   tresult PLUGIN_API setupProcessing(ProcessSetup& setup) SMTG_OVERRIDE {
-    log("is set up for " + std::to_string(setup.sampleRate) + " Hz, blocks of " +
-        std::to_string(setup.maxSamplesPerBlock));
     sampleRate_ = setup.sampleRate;
+    say("setupProcessing " + std::to_string(static_cast<int>(setup.sampleRate)) +
+        " Hz, " + std::to_string(setup.maxSamplesPerBlock) + " frames, " +
+        (setup.processMode == kOffline ? "offline" : "realtime"));
     return SingleComponentEffect::setupProcessing(setup);
   }
 
-  tresult PLUGIN_API setProcessing(TBool state) SMTG_OVERRIDE {
-    log(state ? "starts processing" : "stops processing");
-    return kResultOk;
+  tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE {
+    return size == kSample32 ? kResultTrue : kResultFalse;
   }
 
   uint32 PLUGIN_API getTailSamples() SMTG_OVERRIDE {
-    tailAsked_.fetch_add(1, std::memory_order_relaxed);
-    return tail_.load(std::memory_order_relaxed) ? kInfiniteTail : kNoTail;
+    const bool infinite = tail_.load(std::memory_order_relaxed);
+    say(std::string("getTailSamples = ") + (infinite ? "infinite" : "none"));
+    return infinite ? kInfiniteTail : kNoTail;
   }
 
-  tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
-    calls_.fetch_add(1, std::memory_order_relaxed);
-    takeParameters(data);
-    takeEvents(data);
-    if (data.numSamples <= 0) return kResultOk;
-    listen(data);
-    play(data);
-    for (int32 b = 0; b < data.numOutputs; ++b) {
-      AudioBusBuffers& bus = data.outputs[b];
-      for (int32 c = 0; c < bus.numChannels; ++c) {
-        if (bus.channelBuffers32 == nullptr || bus.channelBuffers32[c] == nullptr) {
-          continue;
-        }
-        std::memset(bus.channelBuffers32[c], 0,
-                    sizeof(float) * static_cast<size_t>(data.numSamples));
-      }
-      bus.silenceFlags = (uint64{1} << bus.numChannels) - 1;
+  // ...........................................................................
+  // The mappings of controllers: those of the remote inputs, through either
+  // interface.
+
+  tresult PLUGIN_API getMidiControllerAssignment(
+      int32 busIndex, int16 channel, CtrlNumber controller,
+      ParamID& id) SMTG_OVERRIDE {
+    const bool mapped = busIndex >= 1 && busIndex <= kRemoteBuses &&
+                        channel >= 0 && channel < kChannels &&
+                        controller >= 0 && controller < kControllers;
+    // Asked for every bus, channel and controller: one line per bus and
+    // channel at the first controller.
+    if (controller == 0) {
+      say("IMidiMapping bus " + std::to_string(busIndex) + " channel " +
+          std::to_string(channel) + (mapped ? " mapped" : " not mapped"));
     }
-    position_ += data.numSamples;
-    return kResultOk;
-  }
-
-  // ###########################################################################
-  // IEditController
-
-  tresult PLUGIN_API setComponentState(IBStream*) SMTG_OVERRIDE { return kResultOk; }
-
-  tresult PLUGIN_API setComponentHandler(IComponentHandler* handler) SMTG_OVERRIDE {
-    return SingleComponentEffect::setComponentHandler(handler);
-  }
-
-  tresult PLUGIN_API setParamNormalized(ParamID tag,
-                                        ParamValue value) SMTG_OVERRIDE {
-    const tresult result = SingleComponentEffect::setParamNormalized(tag, value);
-    if (hasOtherNames()) announceLater();
-    applySwitch(tag, value);
-    return result;
-  }
-
-  // ###########################################################################
-  // IMidiMapping
-
-  tresult PLUGIN_API getMidiControllerAssignment(int32 bus, int16 channel,
-                                                 CtrlNumber controller,
-                                                 ParamID& id) SMTG_OVERRIDE {
-    if (bus >= 0 && bus < kEventInputs) {
-      mappingAsked_[static_cast<size_t>(bus)].fetch_add(1);
-    }
-    if (bus < 1 || bus >= kEventInputs || channel < 0 || channel >= kChannels ||
-        controller < 0 || controller >= kControllers) {
-      return kResultFalse;
-    }
-    id = inputController(bus, channel, controller);
+    if (!mapped) return kResultFalse;
+    id = remoteParam(busIndex, channel, controller);
     return kResultTrue;
   }
 
-  // ###########################################################################
-  // IMidiMapping2
+  uint32 PLUGIN_API getNumMidi1ControllerAssignments(
+      BusDirections direction) SMTG_OVERRIDE {
+    const uint32 count = direction == BusDirections::kInput
+                             ? kRemoteBuses * kChannels * kControllers
+                             : 0;
+    say(std::string("IMidiMapping2 count ") +
+        (direction == BusDirections::kInput ? "in" : "out") + " = " +
+        std::to_string(count));
+    return count;
+  }
 
-  uint32 PLUGIN_API getNumMidi2ControllerAssignments(BusDirections dir) SMTG_OVERRIDE {
-    log(std::string("asks IMidiMapping2 for controllers of MIDI 2.0, ") +
-        (dir == kInput ? "in" : "out"));
+  tresult PLUGIN_API getMidi1ControllerAssignments(
+      BusDirections direction,
+      const Midi1ControllerParamIDAssignmentList& list) SMTG_OVERRIDE {
+    say(std::string("IMidiMapping2 list ") +
+        (direction == BusDirections::kInput ? "in" : "out") + " of " +
+        std::to_string(list.count));
+    if (direction != BusDirections::kInput) return kResultFalse;
+    uint32 i = 0;
+    for (int32 bus = 1; bus <= kRemoteBuses; ++bus) {
+      for (int32 channel = 0; channel < kChannels; ++channel) {
+        for (int32 controller = 0; controller < kControllers; ++controller) {
+          if (i >= list.count) return kResultTrue;
+          list.map[i++] = {remoteParam(bus, channel, controller), bus,
+                           static_cast<MidiChannel>(channel),
+                           static_cast<CtrlNumber>(controller)};
+        }
+      }
+    }
+    return kResultTrue;
+  }
+
+  uint32 PLUGIN_API getNumMidi2ControllerAssignments(BusDirections) SMTG_OVERRIDE {
     return 0;
   }
 
@@ -431,280 +407,197 @@ class PortTrial : public SingleComponentEffect,
     return kResultFalse;
   }
 
-  uint32 PLUGIN_API getNumMidi1ControllerAssignments(BusDirections dir) SMTG_OVERRIDE {
-    const uint32 count = dir == kInput
-                             ? (kEventInputs - 1) * kChannels * kControllers
-                             : 2 * kOutputs;
-    log(std::string("asks IMidiMapping2 for controllers of MIDI 1.0, ") +
-        (dir == kInput ? "in: " : "out: ") + std::to_string(count));
-    return count;
+  // ...........................................................................
+  // The switches: a host sets them on the side of the controller, too.
+
+  tresult PLUGIN_API setParamNormalized(ParamID id,
+                                        ParamValue value) SMTG_OVERRIDE {
+    const tresult result = SingleComponentEffect::setParamNormalized(id, value);
+    const bool on = value > 0.5;
+    if (id == kRename && on != renamed_) {
+      renamed_ = on;
+      applyNames();
+      announce("outputs renamed by the switch");
+    } else if (id == kRenameInputs && on != inputsRenamed_) {
+      inputsRenamed_ = on;
+      applyNames();
+      announce("inputs renamed by the switch");
+    } else if (id == kTail) {
+      tail_.store(on, std::memory_order_relaxed);
+    }
+    return result;
   }
 
-  tresult PLUGIN_API getMidi1ControllerAssignments(
-      BusDirections dir,
-      const Midi1ControllerParamIDAssignmentList& list) SMTG_OVERRIDE {
-    uint32 count = 0;
-    const auto add = [&](ParamID id, int32 bus, int32 channel, int32 controller) {
-      if (count >= list.count) return;
-      Midi1ControllerParamIDAssignment& entry = list.map[count++];
-      entry.pId = id;
-      entry.busIndex = bus;
-      entry.channel = static_cast<MidiChannel>(channel);
-      entry.controller = static_cast<CtrlNumber>(controller);
-    };
-    if (dir == kInput) {
-      for (int32 bus = 1; bus < kEventInputs; ++bus) {
-        for (int32 channel = 0; channel < kChannels; ++channel) {
-          for (int32 controller = 0; controller < kControllers; ++controller) {
-            add(inputController(bus, channel, controller), bus, channel, controller);
-          }
-        }
-      }
-    } else {
-      for (int32 bus = 1; bus <= kOutputs; ++bus) {
-        add(outputController(bus, false), bus, 0, kCtrlModWheel);
-        add(outputController(bus, true), bus, 0, kPitchBend);
+  // ...........................................................................
+  // The state: the switches. Names a state sets are announced behind the call.
+
+  tresult PLUGIN_API setState(IBStream* state) SMTG_OVERRIDE {
+    IBStreamer streamer(state, kLittleEndian);
+    int32 version = 0;
+    if (!streamer.readInt32(version) || version != 1) {
+      say("setState refused");
+      return kResultFalse;
+    }
+    for (ParamID id : switches()) {
+      double value = 0;
+      if (!streamer.readDouble(value)) return kResultFalse;
+      if (Parameter* parameter = parameters.getParameter(id)) {
+        parameter->setNormalized(value);
       }
     }
-    log("takes " + std::to_string(count) + " assignments of IMidiMapping2, " +
-        (dir == kInput ? "in" : "out"));
-    return count == list.count ? kResultTrue : kResultFalse;
+    renamed_ = getParamNormalized(kRename) > 0.5;
+    inputsRenamed_ = getParamNormalized(kRenameInputs) > 0.5;
+    tail_.store(getParamNormalized(kTail) > 0.5, std::memory_order_relaxed);
+    applyNames();
+    say(std::string("setState, outputs ") + (renamed_ ? "renamed" : "default"));
+    // Behind the call, as a host may not take an announcement inside it.
+    if (timer_ == nullptr) timer_ = Timer::create(this, 1);
+    return kResultOk;
   }
 
-  // ###########################################################################
-  // ITimerCallback
+  tresult PLUGIN_API getState(IBStream* state) SMTG_OVERRIDE {
+    IBStreamer streamer(state, kLittleEndian);
+    streamer.writeInt32(1);
+    for (ParamID id : switches()) streamer.writeDouble(getParamNormalized(id));
+    say("getState");
+    return kResultOk;
+  }
 
-  // [UI thread] Renames what the switches ask for and tells the DAW.
-  void onTimer(Timer*) SMTG_OVERRIDE {
-    timer_->stop();
-    timer_->release();
+  void onTimer(Timer* timer) SMTG_OVERRIDE {
+    timer->stop();
     timer_ = nullptr;
-    renameOutputs();
-    renameInputs();
-    IComponentHandler* handler = getComponentHandler();
-    if (handler == nullptr) {
-      log("has nobody to tell about its names");
-      return;
-    }
-    const tresult result = handler->restartComponent(kIoTitlesChanged);
-    log("told the DAW that names changed: " + std::to_string(result));
+    timer->release();
+    announce("names of a state");
   }
 
-  // ###########################################################################
-  // FUnknown
+  // ...........................................................................
+  // The block.
 
-  OBJ_METHODS(PortTrial, SingleComponentEffect)
-  tresult PLUGIN_API queryInterface(const TUID _iid, void** obj) SMTG_OVERRIDE {
-    if (FUnknownPrivate::iidEqual(_iid, IMidiMapping::iid)) {
-      logOnce(&askedMapping_, "asks for IMidiMapping");
+  tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
+    const int32 frames = data.numSamples;
+    takeParams(data);
+    takeEvents(data);
+    if (frames > 0) {
+      measureInputs(data, frames);
+      silence(data, frames);
+      play(data, frames);
+      position_ += frames;
     }
-    if (FUnknownPrivate::iidEqual(_iid, IMidiMapping2::iid)) {
-      logOnce(&askedMapping2_, "asks for IMidiMapping2");
-    }
-    DEF_INTERFACE(IMidiMapping)
-    DEF_INTERFACE(IMidiMapping2)
-    return SingleComponentEffect::queryInterface(_iid, obj);
+    ++calls_;
+    summarize();
+    return kResultOk;
   }
+
+  OBJ_METHODS(Trial, SingleComponentEffect)
+  DEFINE_INTERFACES
+  DEF_INTERFACE(IMidiMapping)
+  DEF_INTERFACE(IMidiMapping2)
+  END_DEFINE_INTERFACES(SingleComponentEffect)
   REFCOUNT_METHODS(SingleComponentEffect)
 
  private:
-  static constexpr uint32 kStateMagic = 0x52545041;  // "APTR"
-
   // ...........................................................................
-  // Names and logs
+  void say(const std::string& text) { trialLog().line(name_ + ": " + text); }
 
-  static const char* kindOf(MediaType type, BusDirection dir) {
-    if (type == kAudio) return dir == kInput ? "audio input" : "audio output";
-    return dir == kInput ? "MIDI input" : "MIDI output";
+  std::vector<ParamID> switches() const {
+    return {kRename, kNotes, kCcs, kTail, kNoteOutput, kRenameInputs};
   }
 
-  void log(const std::string& line) const {
-    Log::shared().write(name_ + " " + line);
+  std::u16string portName(int32 port) const {
+    return utf16((renamed_ ? "Track " : "Port ") + std::to_string(port));
   }
 
-  void logOnce(std::atomic<bool>* done, const char* line) const {
-    if (!done->exchange(true)) log(line);
+  std::u16string inputName(int32 k) const {
+    return utf16((inputsRenamed_ ? "Sample In " : "In ") + std::to_string(k + 1));
   }
 
-  // The name of output `index`, from 1, in the set the switch names.
-  std::u16string outputName(int32 index) const {
-    static const char* const kSets[kNameSets] = {"Port ", "Node ", "Voice "};
-    return wide(kSets[nameSet_] + std::to_string(index));
-  }
-
-  std::u16string inputName(int32 index) const {
-    return wide((inputNameSet_ == 0 ? "In " : "Record ") + std::to_string(index + 1));
-  }
-
-  // ...........................................................................
-  // Parameters
-
-  static ParamID inputController(int32 bus, int32 channel, int32 controller) {
-    return kInputControllers +
-           static_cast<ParamID>(((bus - 1) * kChannels + channel) * kControllers +
-                                controller);
-  }
-
-  static ParamID outputController(int32 bus, bool isBend) {
-    return kOutputControllers + static_cast<ParamID>(bus * 2 + (isBend ? 1 : 0));
-  }
-
-  // What the state holds, in its order.
-  static const std::array<ParamID, 7>& switches() {
-    static const std::array<ParamID, 7> ids = {
-        kNames, kNotes, kControllersOn, kControllerWay, kTail, kPingOutput,
-        kInputNames};
-    return ids;
-  }
-
-  void addList(const TChar* title, ParamID id,
-               std::initializer_list<const TChar*> values, int32 first,
-               int32 flags = 0) {
-    auto* list = new StringListParameter(
-        title, id, nullptr, ParameterInfo::kCanAutomate | ParameterInfo::kIsList | flags);
-    for (const TChar* value : values) list->appendString(value);
-    list->getInfo().defaultNormalizedValue = list->toNormalized(first);
-    list->setNormalized(list->getInfo().defaultNormalizedValue);
-    parameters.addParameter(list);
-  }
-
-  void addSwitches() {
-    addList(STR16("Names"), kNames, {STR16("Port"), STR16("Node"), STR16("Voice")}, 0);
-    addList(STR16("Notes"), kNotes, {STR16("Off"), STR16("On")}, 0);
-    addList(STR16("Controllers"), kControllersOn, {STR16("Off"), STR16("On")}, 0);
-    addList(STR16("Controller Way"), kControllerWay,
-            {STR16("Events"), STR16("Parameters")}, 0);
-    addList(STR16("Tail"), kTail, {STR16("None"), STR16("Infinite")}, 1);
-    // They are there without an input as well, so that all states are alike.
-    const int32 hidden = inputs_ > 0 ? 0 : ParameterInfo::kIsHidden;
-    parameters.addParameter(STR16("Ping Output"), nullptr, kOutputs, 0,
-                            ParameterInfo::kCanAutomate | hidden, kPingOutput);
-    addList(STR16("Input Names"), kInputNames, {STR16("In"), STR16("Record")}, 0,
-            hidden);
-    for (int32 i = 0; i < inputs_; ++i) {
-      const std::u16string title = wide("Level " + std::to_string(i + 1));
-      parameters.addParameter(title.c_str(), nullptr, 0, 0, ParameterInfo::kIsReadOnly,
-                              kLevels + static_cast<ParamID>(i));
+  void addParameters() {
+    parameters.addParameter(STR16("Rename outputs"), nullptr, 1, 0,
+                            ParameterInfo::kCanAutomate, kRename);
+    parameters.addParameter(STR16("Note per beat"), nullptr, 1, 0,
+                            ParameterInfo::kCanAutomate, kNotes);
+    parameters.addParameter(STR16("Controllers per beat"), nullptr, 1, 0,
+                            ParameterInfo::kCanAutomate, kCcs);
+    parameters.addParameter(STR16("Infinite tail"), nullptr, 1, 1,
+                            ParameterInfo::kCanAutomate, kTail);
+    // 0 is off, n the output n - 1: 1 is "MIDI Out".
+    parameters.addParameter(STR16("Note every second at output"), nullptr,
+                            kPorts + 1, 0, ParameterInfo::kCanAutomate,
+                            kNoteOutput);
+    parameters.addParameter(STR16("Rename inputs"), nullptr, 1, 0,
+                            ParameterInfo::kCanAutomate, kRenameInputs);
+    for (int32 k = 0; k < inputs_; ++k) {
+      const std::u16string title = utf16("Level In " + std::to_string(k + 1));
+      parameters.addParameter(reinterpret_cast<const TChar*>(title.c_str()),
+                              nullptr, 0, 0, ParameterInfo::kIsReadOnly,
+                              kLevel0 + k);
     }
-  }
-
-  // The hidden parameters a DAW maps controllers to.
-  void addControllers() {
-    for (int32 bus = 1; bus < kEventInputs; ++bus) {
+    for (int32 bus = 1; bus <= kRemoteBuses; ++bus) {
       for (int32 channel = 0; channel < kChannels; ++channel) {
         for (int32 controller = 0; controller < kControllers; ++controller) {
-          const std::u16string title =
-              wide(std::string(bus == 1 ? "A" : "B") + " CC " +
-                   std::to_string(controller) + " channel " +
-                   std::to_string(channel + 1));
-          parameters.addParameter(title.c_str(), nullptr, 0,
-                                  controller == kPitchBend ? 0.5 : 0,
-                                  ParameterInfo::kIsHidden,
-                                  inputController(bus, channel, controller));
+          parameters.addParameter(STR16("Remote"), nullptr, 0, 0,
+                                  ParameterInfo::kIsHidden |
+                                      ParameterInfo::kIsReadOnly,
+                                  remoteParam(bus, channel, controller));
         }
       }
     }
-    for (int32 bus = 1; bus <= kOutputs; ++bus) {
-      for (const bool isBend : {false, true}) {
-        const std::u16string title =
-            wide("Output " + std::to_string(bus) + (isBend ? " Bend" : " CC 1"));
-        parameters.addParameter(title.c_str(), nullptr, 0, isBend ? 0.5 : 0,
-                                ParameterInfo::kIsHidden,
-                                outputController(bus, isBend));
+  }
+
+  void applyNames() {
+    if (BusList* outputs = getBusList(kEvent, kOutput)) {
+      for (int32 port = 1; port <= kPorts && port < int32(outputs->size()); ++port) {
+        (*outputs)[port]->setName(portName(port));
+      }
+    }
+    if (BusList* inputs = getBusList(kAudio, kInput)) {
+      for (int32 k = 0; k < inputs_ && k < int32(inputs->size()); ++k) {
+        (*inputs)[k]->setName(inputName(k));
       }
     }
   }
 
-  // [any thread] Takes a switch over for the realtime thread.
-  void applySwitch(ParamID id, ParamValue value) {
-    const bool isOn = value >= 0.5;
-    switch (id) {
-      case kNotes:
-        notes_.store(isOn, std::memory_order_relaxed);
-        break;
-      case kControllersOn:
-        controllers_.store(isOn, std::memory_order_relaxed);
-        break;
-      case kControllerWay:
-        asParameters_.store(isOn, std::memory_order_relaxed);
-        break;
-      case kTail:
-        tail_.store(isOn, std::memory_order_relaxed);
-        break;
-      case kPingOutput:
-        ping_.store(static_cast<int32>(std::lround(value * kOutputs)),
-                    std::memory_order_relaxed);
-        break;
-      default:
-        break;
-    }
-  }
-
-  // The sets of names the switches ask for.
-  int32 wantedNames() {
-    return static_cast<int32>(
-        std::lround(getParamNormalized(kNames) * (kNameSets - 1)));
-  }
-
-  int32 wantedInputNames() { return getParamNormalized(kInputNames) >= 0.5 ? 1 : 0; }
-
-  bool hasOtherNames() {
-    return wantedNames() != nameSet_ ||
-           (inputs_ > 0 && wantedInputNames() != inputNameSet_);
-  }
-
-  // [UI thread] Gives the outputs the names of the switch; false when they have
-  // them.
-  bool renameOutputs() {
-    const int32 set = wantedNames();
-    if (set == nameSet_) return false;
-    nameSet_ = set;
-    for (int32 i = 1; i <= kOutputs; ++i) {
-      eventOutputs[static_cast<size_t>(i)]->setName(outputName(i));
-    }
-    return true;
-  }
-
-  bool renameInputs() {
-    const int32 set = wantedInputNames();
-    if (set == inputNameSet_) return false;
-    inputNameSet_ = set;
-    for (int32 i = 0; i < inputs_; ++i) {
-      audioInputs[static_cast<size_t>(i)]->setName(inputName(i));
-    }
-    return inputs_ > 0;
-  }
-
-  // [UI thread] Behind the call that is running.
-  void announceLater() {
-    if (timer_ == nullptr) timer_ = Timer::create(this, 20);
+  void announce(const char* why) {
+    const tresult result = componentHandler != nullptr
+                               ? componentHandler->restartComponent(kIoTitlesChanged)
+                               : kNotInitialized;
+    say(std::string("restartComponent(kIoTitlesChanged), ") + why + " = " +
+        (result == kResultOk ? "ok" : std::to_string(result)));
   }
 
   // ...........................................................................
-  // [realtime] What comes in
+  // The realtime thread.
 
-  void takeParameters(ProcessData& data) {
+  void takeParams(ProcessData& data) {
     IParameterChanges* changes = data.inputParameterChanges;
     if (changes == nullptr) return;
     for (int32 i = 0; i < changes->getParameterCount(); ++i) {
       IParamValueQueue* queue = changes->getParameterData(i);
-      if (queue == nullptr) continue;
+      if (queue == nullptr || queue->getPointCount() <= 0) continue;
       const ParamID id = queue->getParameterId();
-      for (int32 p = 0; p < queue->getPointCount(); ++p) {
-        int32 offset = 0;
-        ParamValue value = 0;
-        if (queue->getPoint(p, offset, value) != kResultTrue) continue;
-        applySwitch(id, value);
-        if (id < kInputControllers || id >= kOutputControllers) continue;
-        const int32 index = static_cast<int32>(id - kInputControllers);
-        Record record;
-        record.kind = Record::kParameter;
-        record.bus = 1 + index / (kChannels * kControllers);
-        record.channel = index / kControllers % kChannels;
-        record.data = index % kControllers;
-        record.value = value;
-        record.frame = position_ + offset;
-        cameIn(record);
+      int32 offset = 0;
+      ParamValue value = 0;
+      queue->getPoint(queue->getPointCount() - 1, offset, value);
+      if (id == kNotes) notes_ = value > 0.5;
+      else if (id == kCcs) ccs_ = value > 0.5;
+      else if (id == kTail) tail_.store(value > 0.5, std::memory_order_relaxed);
+      else if (id == kNoteOutput) noteOutput_ = int32(std::lround(value * (kPorts + 1)));
+      else if (id >= kRemote0) {
+        const int32 index = int32(id - kRemote0);
+        const int32 controller = index % kControllers;
+        const int32 channel = index / kControllers % kChannels;
+        const int32 bus = index / kControllers / kChannels + 1;
+        ++eventsIn_[std::min(bus, 2) + 1];
+        if (detail()) {
+          trialLog().tryLine(name_ + ": in remote bus " + std::to_string(bus) +
+                        " ch " + std::to_string(channel + 1) + " " +
+                        (controller == kAfterTouch   ? std::string("pressure")
+                         : controller == kPitchBend ? std::string("pitch bend")
+                                                    : "cc " + std::to_string(controller)) +
+                        " = " + std::to_string(value) + " at frame " +
+                        std::to_string(offset) + " (as parameter, " +
+                        std::to_string(queue->getPointCount()) + " points)");
+        }
       }
     }
   }
@@ -715,337 +608,250 @@ class PortTrial : public SingleComponentEffect,
     for (int32 i = 0; i < events->getEventCount(); ++i) {
       Event e{};
       if (events->getEvent(i, e) != kResultOk) continue;
-      Record record;
-      record.bus = e.busIndex;
-      record.frame = position_ + e.sampleOffset;
-      if (e.type == Event::kNoteOnEvent) {
-        record.status = 0x90;
-        record.channel = e.noteOn.channel;
-        record.data = e.noteOn.pitch;
-        record.value = e.noteOn.velocity;
-      } else if (e.type == Event::kNoteOffEvent) {
-        record.status = 0x80;
-        record.channel = e.noteOff.channel;
-        record.data = e.noteOff.pitch;
-        record.value = e.noteOff.velocity;
-      } else if (e.type == Event::kPolyPressureEvent) {
-        record.status = 0xA0;
-        record.channel = e.polyPressure.channel;
-        record.data = e.polyPressure.pitch;
-        record.value = e.polyPressure.pressure;
-      } else {
-        record.status = 0;
-        record.data = e.type;
+      const int32 bus = std::clamp<int32>(e.busIndex, 0, 2);
+      ++eventsIn_[bus];
+      if (!detail()) continue;
+      std::string what;
+      switch (e.type) {
+        case Event::kNoteOnEvent:
+          what = "note on ch " + std::to_string(e.noteOn.channel + 1) + " key " +
+                 std::to_string(e.noteOn.pitch) + " vel " +
+                 std::to_string(e.noteOn.velocity);
+          break;
+        case Event::kNoteOffEvent:
+          what = "note off ch " + std::to_string(e.noteOff.channel + 1) +
+                 " key " + std::to_string(e.noteOff.pitch);
+          break;
+        case Event::kPolyPressureEvent:
+          what = "poly pressure ch " + std::to_string(e.polyPressure.channel + 1);
+          break;
+        case Event::kLegacyMIDICCOutEvent:
+          what = "legacy cc " + std::to_string(e.midiCCOut.controlNumber);
+          break;
+        default:
+          what = "event of type " + std::to_string(e.type);
       }
-      cameIn(record);
+      trialLog().tryLine(name_ + ": in bus " + std::to_string(e.busIndex) + " " +
+                    what + " at frame " + std::to_string(e.sampleOffset));
     }
   }
 
-  void cameIn(const Record& record) {
-    if (record.bus >= 0 && record.bus < kEventInputs) {
-      eventsIn_[static_cast<size_t>(record.bus)].fetch_add(1, std::memory_order_relaxed);
-    }
-    records_.push(record);
-  }
-
-  // The level of every audio input, and when it first hears a ping.
-  void listen(ProcessData& data) {
-    for (int32 b = 0; b < std::min(data.numInputs, inputs_); ++b) {
-      const AudioBusBuffers& bus = data.inputs[b];
+  // The level of every input; the frames from the last note every second to
+  // the first sound at an input.
+  void measureInputs(ProcessData& data, int32 frames) {
+    IParameterChanges* out = data.outputParameterChanges;
+    for (int32 k = 0; k < inputs_ && k < data.numInputs; ++k) {
+      const AudioBusBuffers& bus = data.inputs[k];
       float peak = 0;
       int32 first = -1;
       for (int32 c = 0; c < bus.numChannels; ++c) {
-        const float* samples =
-            bus.channelBuffers32 != nullptr ? bus.channelBuffers32[c] : nullptr;
-        for (int32 i = 0; samples != nullptr && i < data.numSamples; ++i) {
-          const float level = std::fabs(samples[i]);
+        const float* samples = bus.channelBuffers32 ? bus.channelBuffers32[c] : nullptr;
+        if (samples == nullptr) continue;
+        for (int32 f = 0; f < frames; ++f) {
+          const float level = std::fabs(samples[f]);
           peak = std::max(peak, level);
-          if (level > kAudible && (first < 0 || i < first)) first = i;
+          if (level > 0.01f && (first < 0 || f < first)) first = f;
         }
       }
-      const size_t input = static_cast<size_t>(b);
-      if (first >= 0 && isWaiting_[input] && position_ + first >= pingFrame_) {
-        isWaiting_[input] = false;
-        Record record;
-        record.kind = Record::kHeard;
-        record.bus = b;
-        record.frame = position_ + first - pingFrame_;
-        records_.push(record);
+      if (first >= 0 && waiting_[k] >= 0) {
+        trialLog().tryLine(name_ + ": In " + std::to_string(k + 1) + " sounds " +
+                      std::to_string(position_ + first - waiting_[k]) +
+                      " frames after the note");
+        waiting_[k] = -1;
       }
-      levels_[input] = std::max(peak, levels_[input] * 0.8f);
-    }
-    levelFrames_ += data.numSamples;
-    if (inputs_ == 0 || levelFrames_ < sampleRate_ / 20 ||
-        data.outputParameterChanges == nullptr) {
-      return;
-    }
-    levelFrames_ = 0;
-    for (int32 b = 0; b < inputs_; ++b) {
-      const size_t input = static_cast<size_t>(b);
-      const float shown = std::min(1.0f, levels_[input]);
-      if (std::fabs(shown - shownLevels_[input]) < 0.005f) continue;
-      shownLevels_[input] = shown;
-      setOutput(data, kLevels + static_cast<ParamID>(b), 0, shown);
+      if (out != nullptr && std::fabs(peak - levels_[k]) > 0.001f) {
+        int32 index = 0;
+        if (IParamValueQueue* queue = out->addParameterData(kLevel0 + k, index)) {
+          queue->addPoint(0, std::min(1.0f, peak), index);
+        }
+        levels_[k] = peak;
+      }
     }
   }
 
-  // ...........................................................................
-  // [realtime] What goes out
-
-  static void setOutput(ProcessData& data, ParamID id, int32 offset, double value) {
-    if (data.outputParameterChanges == nullptr) return;
-    int32 index = 0;
-    IParamValueQueue* queue =
-        data.outputParameterChanges->addParameterData(id, index);
-    if (queue != nullptr) queue->addPoint(offset, value, index);
+  static void silence(ProcessData& data, int32 frames) {
+    for (int32 b = 0; b < data.numOutputs; ++b) {
+      AudioBusBuffers& bus = data.outputs[b];
+      for (int32 c = 0; c < bus.numChannels; ++c) {
+        if (bus.channelBuffers32 && bus.channelBuffers32[c]) {
+          std::memset(bus.channelBuffers32[c], 0, sizeof(float) * frames);
+        }
+      }
+      bus.silenceFlags = (uint64(1) << bus.numChannels) - 1;
+    }
   }
 
-  void send(ProcessData& data, Event& e, int32 bus, int32 offset) {
+  // A note per beat, a controller and a pitch bend per beat at every output;
+  // a note every second at one output.
+  void play(ProcessData& data, int32 frames) {
+    IEventList* out = data.outputEvents;
+    if (out == nullptr) return;
+    double tempo = 120;
+    if (data.processContext != nullptr &&
+        (data.processContext->state & ProcessContext::kTempoValid)) {
+      tempo = data.processContext->tempo;
+    }
+    const int64 beat = std::max<int64>(1, int64(sampleRate_ * 60 / tempo));
+    const int64 second = std::max<int64>(1, int64(sampleRate_));
+    for (int32 f = 0; f < frames; ++f) {
+      const int64 at = position_ + f;
+      if (at % beat == 0) {
+        ++beats_;
+        for (int32 bus = 0; bus <= kPorts; ++bus) {
+          if (!outputOn_[bus].load(std::memory_order_relaxed)) continue;
+          if (notes_) send(*out, note(bus, f, true));
+          if (ccs_) {
+            send(*out, controller(bus, f, 1, int8(beats_ % 128), 0));
+            send(*out, controller(bus, f, kPitchBend, 0, int8(beats_ % 128)));
+          }
+        }
+      }
+      if (notes_ && at % beat == beat / 2) {
+        for (int32 bus = 0; bus <= kPorts; ++bus) {
+          if (outputOn_[bus].load(std::memory_order_relaxed)) {
+            send(*out, note(bus, f, false));
+          }
+        }
+      }
+      const int32 noteBus = noteOutput_ - 1;
+      if (noteBus >= 0 && noteBus <= kPorts) {
+        if (at % second == 0) {
+          send(*out, note(noteBus, f, true));
+          for (int32 k = 0; k < inputs_; ++k) waiting_[k] = at;
+        } else if (at % second == second / 2) {
+          send(*out, note(noteBus, f, false));
+        }
+      }
+    }
+  }
+
+  static Event note(int32 bus, int32 offset, bool on) {
+    Event e{};
     e.busIndex = bus;
     e.sampleOffset = offset;
-    if (data.outputEvents == nullptr) return;
-    if (data.outputEvents->addEvent(e) == kResultOk) {
-      eventsOut_[static_cast<size_t>(bus)].fetch_add(1, std::memory_order_relaxed);
-    } else {
-      refused_.fetch_add(1, std::memory_order_relaxed);
-    }
-  }
-
-  void sendNote(ProcessData& data, bool isOn, int32 bus, int16 pitch, int32 offset) {
-    Event e{};
-    if (isOn) {
+    if (on) {
       e.type = Event::kNoteOnEvent;
-      e.noteOn.pitch = pitch;
-      e.noteOn.velocity = 0.8f;
-      e.noteOn.noteId = -1;
+      e.noteOn = {0, 60, 0, 100 / 127.0f, 0, -1};
     } else {
       e.type = Event::kNoteOffEvent;
-      e.noteOff.pitch = pitch;
-      e.noteOff.noteId = -1;
+      e.noteOff = {0, 60, 0, -1, 0};
     }
-    send(data, e, bus, offset);
+    return e;
   }
 
-  void sendController(ProcessData& data, int32 bus, bool isBend, int32 value,
-                      int32 offset) {
-    if (asParameters_.load(std::memory_order_relaxed)) {
-      if (bus == 0) return;
-      setOutput(data, outputController(bus, isBend), offset, value / 127.0);
-      return;
-    }
+  static Event controller(int32 bus, int32 offset, int32 number, int8 value,
+                          int8 value2) {
     Event e{};
+    e.busIndex = bus;
+    e.sampleOffset = offset;
     e.type = Event::kLegacyMIDICCOutEvent;
-    e.midiCCOut.controlNumber = static_cast<uint8>(isBend ? kPitchBend : kCtrlModWheel);
-    e.midiCCOut.value = static_cast<int8>(isBend ? 0 : value);
-    e.midiCCOut.value2 = static_cast<int8>(isBend ? value : 0);
-    send(data, e, bus, offset);
+    e.midiCCOut.controlNumber = uint8(number);
+    e.midiCCOut.channel = 0;
+    e.midiCCOut.value = value;
+    e.midiCCOut.value2 = value2;
+    return e;
   }
 
-  // The notes and controllers of the beats and the ping of this block. The
-  // beats run on while the DAW is stopped.
-  void play(ProcessData& data) {
-    double tempo = 120;
-    if (const ProcessContext* context = data.processContext) {
-      if ((context->state & ProcessContext::kTempoValid) != 0 && context->tempo > 1) {
-        tempo = context->tempo;
-      }
-    }
-    const int64 half = std::max<int64>(1, std::llround(sampleRate_ * 30 / tempo));
-    const int64 end = position_ + data.numSamples;
-    if (nextHalf_ < position_) nextHalf_ = position_;
-    while (nextHalf_ < end) {
-      const int32 offset = static_cast<int32>(nextHalf_ - position_);
-      if (isBeat_) {
-        beat_ += 1;
-        sounds_ = notes_.load(std::memory_order_relaxed);
-        for (int32 bus = 0; bus <= kOutputs; ++bus) {
-          if (controllers_.load(std::memory_order_relaxed)) {
-            // Each output has a value of its own, which moves with the beats.
-            const int32 value = (bus + beat_) % 128;
-            sendController(data, bus, false, value, offset);
-            sendController(data, bus, true, value, offset);
-          }
-          if (sounds_) sendNote(data, true, bus, pitchOf(bus), offset);
-        }
-      } else if (sounds_) {
-        for (int32 bus = 0; bus <= kOutputs; ++bus) {
-          sendNote(data, false, bus, pitchOf(bus), offset);
-        }
-        sounds_ = false;
-      }
-      isBeat_ = !isBeat_;
-      nextHalf_ += half;
-    }
-    playPing(data, end);
-  }
-
-  static int16 pitchOf(int32 bus) { return static_cast<int16>(35 + bus); }
-
-  void playPing(ProcessData& data, int64 end) {
-    if (pingEnd_ >= position_ && pingEnd_ < end) {
-      sendNote(data, false, pinged_, 60, static_cast<int32>(pingEnd_ - position_));
-      pingEnd_ = -1;
-    }
-    const int32 output = ping_.load(std::memory_order_relaxed);
-    if (nextPing_ < position_) nextPing_ = position_;
-    if (nextPing_ >= end) return;
-    const int32 offset = static_cast<int32>(nextPing_ - position_);
-    if (output > 0 && output <= kOutputs && pingEnd_ < 0) {
-      sendNote(data, true, output, 60, offset);
-      pinged_ = output;
-      pingFrame_ = nextPing_;
-      pingEnd_ = nextPing_ + std::llround(sampleRate_ / 4);
-      std::fill(isWaiting_.begin(), isWaiting_.end(), true);
-    }
-    nextPing_ += std::llround(sampleRate_);
-  }
-
-  // ...........................................................................
-  // [thread of the log] Writes a summary per second.
-
-  void writeRecords() {
-    std::unique_lock<std::mutex> lock(writerMutex_);
-    while (!stopping_) {
-      writerWakes_.wait_for(lock, std::chrono::seconds(1));
-      writeSummary();
-    }
-  }
-
-  void writeSummary() {
-    std::string line;
-    const uint32_t calls = calls_.exchange(0);
-    if (calls != lastCalls_ || calls > 0) {
-      line = "processes " + std::to_string(calls) + " blocks a second";
-    }
-    lastCalls_ = calls;
-    for (size_t bus = 0; bus < eventsIn_.size(); ++bus) {
-      const uint32_t count = eventsIn_[bus].exchange(0);
-      if (count > 0) {
-        line += "; in " + std::to_string(bus) + ": " + std::to_string(count);
-      }
-    }
-    // Outputs side by side that sent the same number are one entry.
-    std::array<uint32_t, kOutputs + 1> sent{};
-    for (size_t bus = 0; bus < sent.size(); ++bus) sent[bus] = eventsOut_[bus].exchange(0);
-    for (size_t bus = 0; bus < sent.size();) {
-      size_t last = bus;
-      while (last + 1 < sent.size() && sent[last + 1] == sent[bus]) ++last;
-      if (sent[bus] > 0) {
-        line += "; out " + std::to_string(bus) +
-                (last > bus ? " to " + std::to_string(last) : std::string()) + ": " +
-                std::to_string(sent[bus]);
-      }
-      bus = last + 1;
-    }
-    if (const uint32_t refused = refused_.exchange(0)) {
-      line += "; the DAW refused " + std::to_string(refused);
-    }
-    if (!line.empty()) log(line);
-    if (const uint32_t asked = tailAsked_.exchange(0)) {
-      log("asked for the tail " + std::to_string(asked) + " times: " +
-          (tail_.load() ? "infinite" : "none"));
-    }
-    for (size_t bus = 0; bus < mappingAsked_.size(); ++bus) {
-      if (const uint32_t asked = mappingAsked_[bus].exchange(0)) {
-        log("asked IMidiMapping for MIDI input " + std::to_string(bus) + ", " +
-            std::to_string(asked) + " times");
-      }
-    }
-    Record record;
-    // What comes in faster than this is in the counts above.
-    for (int i = 0; i < 100 && records_.pop(&record); ++i) writeRecord(record);
-    uint32_t left = records_.takeLost();
-    while (records_.pop(&record)) ++left;
-    if (left > 0) log("... and " + std::to_string(left) + " more");
-  }
-
-  void writeRecord(const Record& record) const {
-    char text[160];
-    if (record.kind == Record::kHeard) {
-      std::snprintf(text, sizeof(text), "audio input %d hears the ping after %lld frames",
-                    record.bus + 1, static_cast<long long>(record.frame));
-    } else if (record.kind == Record::kParameter) {
-      std::snprintf(text, sizeof(text),
-                    "MIDI input %d, channel %d, controller %d = %.4f at frame %lld",
-                    record.bus, record.channel + 1, record.data, record.value,
-                    static_cast<long long>(record.frame));
+  void send(IEventList& out, const Event& e) {
+    if (out.addEvent(const_cast<Event&>(e)) == kResultOk) {
+      ++eventsOut_[std::min<int32>(e.busIndex, kPorts)];
     } else {
-      std::snprintf(text, sizeof(text),
-                    "MIDI input %d, channel %d, status %02x, %d = %.3f at frame %lld",
-                    record.bus, record.channel + 1, record.status, record.data,
-                    record.value, static_cast<long long>(record.frame));
+      ++refused_;
     }
-    log(text);
   }
 
-  const int32 inputs_;
+  // At most 100 lines of events a second.
+  bool detail() { return detailed_++ < 100; }
+
+  // A line a second.
+  void summarize() {
+    if (position_ - summarized_ < int64(sampleRate_)) return;
+    summarized_ = position_;
+    std::string text = name_ + ": " + std::to_string(calls_) + " calls";
+    text += ", in";
+    for (int32 bus = 0; bus < 4; ++bus) text += " " + std::to_string(eventsIn_[bus]);
+    text += " (MIDI In, Remote A, Remote B, remote parameters)";
+    int32 busy = 0;
+    uint32 total = 0;
+    for (int32 bus = 0; bus <= kPorts; ++bus) {
+      if (eventsOut_[bus] > 0) ++busy;
+      total += eventsOut_[bus];
+    }
+    text += ", out " + std::to_string(total) + " at " + std::to_string(busy) +
+            " outputs (MIDI Out " + std::to_string(eventsOut_[0]) + ", Port 1 " +
+            std::to_string(eventsOut_[1]) + ", Port 64 " +
+            std::to_string(eventsOut_[kPorts]) + "), refused " +
+            std::to_string(refused_);
+    trialLog().tryLine(text);
+    calls_ = 0;
+    refused_ = 0;
+    detailed_ = 0;
+    eventsIn_.fill(0);
+    eventsOut_.fill(0);
+  }
+
   std::string name_;
-  double sampleRate_ = 48000;
-  std::atomic<bool> askedMapping_{false};
-  std::atomic<bool> askedMapping2_{false};
-
-  // The names the buses have (UI thread).
-  int32 nameSet_ = 0;
-  int32 inputNameSet_ = 0;
+  int32 inputs_ = 0;
   Timer* timer_ = nullptr;
-
-  // The switches.
-  std::atomic<bool> notes_{false};
-  std::atomic<bool> controllers_{false};
-  std::atomic<bool> asParameters_{false};
+  // Whether this instance holds the log.
+  bool logging_ = false;
+  bool renamed_ = false;
+  bool inputsRenamed_ = false;
   std::atomic<bool> tail_{true};
-  std::atomic<int32> ping_{0};
+  std::array<std::atomic<bool>, kPorts + 1> outputOn_{};
+  double sampleRate_ = 48000;
 
   // The realtime thread.
+  bool notes_ = false;
+  bool ccs_ = false;
+  int32 noteOutput_ = 0;
   int64 position_ = 0;
-  int64 nextHalf_ = 0;
-  bool isBeat_ = true;
-  int32 beat_ = 0;
-  bool sounds_ = false;
-  int64 nextPing_ = 0;
-  int64 pingFrame_ = 0;
-  int64 pingEnd_ = -1;
-  int32 pinged_ = 0;
-  std::array<bool, 64> isWaiting_{};
+  int64 beats_ = 0;
+  int64 summarized_ = 0;
+  uint32 calls_ = 0;
+  uint32 refused_ = 0;
+  uint32 detailed_ = 0;
+  std::array<uint32, 4> eventsIn_{};
+  std::array<uint32, kPorts + 1> eventsOut_{};
   std::array<float, 64> levels_{};
-  std::array<float, 64> shownLevels_{};
-  double levelFrames_ = 0;
-
-  // What the log writes.
-  Records records_;
-  std::atomic<uint32_t> calls_{0};
-  uint32_t lastCalls_ = 0;
-  std::array<std::atomic<uint32_t>, kEventInputs> eventsIn_{};
-  std::array<std::atomic<uint32_t>, kOutputs + 1> eventsOut_{};
-  std::atomic<uint32_t> refused_{0};
-  mutable std::atomic<uint32_t> tailAsked_{0};
-  std::array<std::atomic<uint32_t>, kEventInputs> mappingAsked_{};
-  std::mutex writerMutex_;
-  std::condition_variable writerWakes_;
-  bool stopping_ = false;
-  std::thread writer_;
+  std::array<int64, 64> waiting_ = [] {
+    std::array<int64, 64> none{};
+    none.fill(-1);
+    return none;
+  }();
 };
+
+// The variants: a host counts buses before it loads a state.
+template <int32 kInputs>
+FUnknown* create(void*) {
+  static const char* const kNames[] = {"Aud Port Trial", "Aud Port Trial 2 In",
+                                       "Aud Port Trial 16 In",
+                                       "Aud Port Trial 64 In"};
+  const int index = kInputs == 0 ? 0 : kInputs == 2 ? 1 : kInputs == 16 ? 2 : 3;
+  return static_cast<IAudioProcessor*>(new Trial(kNames[index], kInputs));
+}
 
 }  // namespace aud_vst3_trial
 
 // #############################################################################
-// The factory: the four variants, each with an id of its own.
-#define AUD_TRIAL_CLASS(number, name, inputs)                                  \
-  {                                                                            \
-    const TUID cid = INLINE_UID(0x41554450u, 0x4F525454u, 0x5249414Cu, number); \
-    static const PClassInfo2 info(cid, PClassInfo::kManyInstances,             \
-                                  kVstAudioEffectClass, name, 0,               \
-                                  "Instrument|Tools", nullptr, "1.0.0",        \
-                                  kVstVersionString);                          \
-    gPluginFactory->registerClass(&info, aud_vst3_trial::PortTrial::create,    \
-                                  reinterpret_cast<void*>(intptr_t{inputs}));  \
-  }
+// The factory: the four variants in one bundle.
+BEGIN_FACTORY_DEF("Audanika", "", "")
 
-BEGIN_FACTORY_DEF("audaudio", "https://github.com/audaudio/aud_audio_vst3", "")
-
-AUD_TRIAL_CLASS(1u, "Aud Port Trial", 0)
-AUD_TRIAL_CLASS(2u, "Aud Port Trial 2 In", 2)
-AUD_TRIAL_CLASS(3u, "Aud Port Trial 16 In", 16)
-AUD_TRIAL_CLASS(4u, "Aud Port Trial 64 In", 64)
+DEF_CLASS2(INLINE_UID(0x41756450, 0x6F727454, 0x7269616C, 0x00000000),
+           PClassInfo::kManyInstances, kVstAudioEffectClass, "Aud Port Trial",
+           0, "Instrument", "1.0.0", kVstVersionString,
+           aud_vst3_trial::create<0>)
+DEF_CLASS2(INLINE_UID(0x41756450, 0x6F727454, 0x7269616C, 0x00000002),
+           PClassInfo::kManyInstances, kVstAudioEffectClass,
+           "Aud Port Trial 2 In", 0, "Instrument", "1.0.0", kVstVersionString,
+           aud_vst3_trial::create<2>)
+DEF_CLASS2(INLINE_UID(0x41756450, 0x6F727454, 0x7269616C, 0x00000010),
+           PClassInfo::kManyInstances, kVstAudioEffectClass,
+           "Aud Port Trial 16 In", 0, "Instrument", "1.0.0", kVstVersionString,
+           aud_vst3_trial::create<16>)
+DEF_CLASS2(INLINE_UID(0x41756450, 0x6F727454, 0x7269616C, 0x00000040),
+           PClassInfo::kManyInstances, kVstAudioEffectClass,
+           "Aud Port Trial 64 In", 0, "Instrument", "1.0.0", kVstVersionString,
+           aud_vst3_trial::create<64>)
 
 END_FACTORY

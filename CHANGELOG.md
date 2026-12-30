@@ -2,15 +2,26 @@
 
 ## Unreleased
 
-### Added
-
-- Add a trial plugin for MIDI ports in a DAW
-- Add named MIDI outputs and a second MIDI input
-
 ### Changed
 
 - Keep the editor of an instance without a view
 - Bring a restored state to an editor that stays
+
+## 1.2.0 - 2026-12-30
+
+### Added
+
+- Add a test instrument with many MIDI ports
+- Add MIDI outputs that the editor names
+- Add a second MIDI input that reaches the editor
+
+### Changed
+
+- Send editor MIDI to the output it names
+- Check MIDI ports end to end with a test editor
+- Describe MIDI outputs, the second input and their checks
+- Share the host sources and use example identifiers
+- Share the test instance and split the port checks
 
 ## 1.1.2 - 2026-12-27
 
@@ -79,7 +90,6 @@
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.4.0 - 2026-10-26
 
@@ -207,7 +217,6 @@
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
-
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -256,7 +265,6 @@
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
-
 
 ## 0.0.2 - 2026-10-08
 

@@ -128,11 +128,10 @@ async function main() {
     const result = spawnSync(
       validator,
       [...(extensive ? ['-e'] : []), bundle],
-      // It prints a line per parameter and check, more than the 1 MB of the
-      // default.
-      { encoding: 'utf8', maxBuffer: 256 << 20 },
+      // A plugin with thousands of parameters makes the validator write
+      // tens of megabytes; past the buffer the run would end without a status.
+      { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 },
     );
-    if (result.error) throw result.error;
     const output = `${result.stdout}${result.stderr}`;
     const summary = output
       .split(/\r?\n/)

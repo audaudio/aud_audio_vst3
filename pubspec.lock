@@ -57,7 +57,7 @@ packages:
       path: "../aud_audio_plugin"
       relative: true
     source: path
-    version: "1.3.0"
+    version: "1.4.0"
   aud_midi_standard:
     dependency: transitive
     description:

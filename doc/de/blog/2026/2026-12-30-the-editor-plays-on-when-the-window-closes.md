@@ -48,6 +48,16 @@ found in the LICENSE file in the root of this package.
 - Ein Prozess bedient alle Instanzen. Die zehn Sekunden zählen ab dem Moment, in dem
   keine Ansicht offen ist und keine Instanz ihn behält
 
+## Was er dann spielt
+
+- Ein Editor, der ohne Fenster spielt, spielt auch, während die DAW beschäftigt ist.
+  Das MIDI des zweiten Eingangs erreicht ihn am UI-Thread vorbei: War dieser Thread je
+  10 ms beschäftigt, brauchte eine Antwort im Mittel 17 ms, jetzt sind es 7 ms
+- Die Event-Liste einer DAW kann voll sein. Was sie nicht nimmt, geht mit dem nächsten
+  Block hinaus, in seiner Reihenfolge; eine Note verliert nie ihr Ende
+- Die DAW übergibt die Controller eines Blocks getrennt von seinen Noten. Der Editor
+  bekommt sie zusammen, nach der Zeit
+
 ## Nachweis
 
 - `node scripts/host.js --stays`: Ein Projekt wird geladen und aktiv gesetzt, und der
@@ -55,12 +65,17 @@ found in the LICENSE file in the root of this package.
   auf und zu, während 500 Noten laufen: Keine geht verloren, keine hängt, der Editor
   ist derselbe. Er kommt zurück, nachdem er endete, und nichts bleibt übrig, wenn die
   Instanz oder der Host endet
-- `host.js`, `--graph`, `--ports` und der Validator bestehen wie bisher
+- Derselbe Lauf misst den Weg vom zweiten Eingang zum Editor und zurück: im Mittel
+  1,5 ms bei Blöcken von 128 Frames und 5,5 ms bei 512, einzelne bis 11 ms, mit
+  beschäftigtem UI-Thread bis 28 ms
+- `host.js`, `--graph`, der Validator und `--ports` bestehen, letzteres jetzt auch auf
+  einem Mac
 
 ## Offene Punkte
 
 - Die Windows-Hälfte lief mit denselben Prüfungen auf einer Nachbildung der
   Windows-Aufrufe auf einem Mac. Für Windows kompiliert ist sie nicht
+- Der Weg zurück, vom Editor in das Plugin, geht noch über den UI-Thread
 - Ein echter Editor muss das Fenster selbst verlassen, wenn er `hide` hört, und sein
   Fenster aus `place` nehmen
 - Einen Parameter zu ändern braucht weiter eine Ansicht: Gesten gehören zu ihr

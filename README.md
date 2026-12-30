@@ -137,10 +137,18 @@ Future<void> main() async {
   editor lives on without a view. `AudShellTransport` tells it tempo, beat and sample position
   while its view is open; `AudShellMidi` takes such a position (`at`) and may go
   to the DAW only (`hostOnly`).
-- The MIDI ports, once the welcome names them (`midiPorts`, `hasRemoteInput`):
-  `AudShellPortNames` names the further outputs, `AudShellMidi.port` plays one,
-  `AudShellRemoteMidi` brings the second input, `AudShellMidiStatus` counts what
-  got lost.
+- From version 5, with `midiPorts` in `plugin.json`, the plugin has further
+  event outputs behind "MIDI Out", from the start: `AudShellPortNames` names
+  them, the DAW hears of a change once (`kIoTitlesChanged`), the state keeps the
+  names, and `AudShellMidi.port` plays at one of them. With `remoteInput` a
+  second event input, auxiliary, and a second set of hidden controller
+  parameters for it: its notes and controllers reach the editor as
+  `AudShellRemoteMidi`, never the graph. `AudShellMidiStatus` tells what was
+  refused, late or lost. Such an instance reports an infinite tail. What the
+  event list of the DAW has no room for leaves with the next block.
+- From version 6, with `"editorLifetime": "instance"` in `plugin.json`, the
+  editor stays without a view: `editorStays` of the welcome says so, and it
+  answers `AudShellHide` with `AudShellHidden` once it has left the window.
 - Every message names the plugin `instance` it belongs to;
   `AudShellMessage.fromJson` reads what `toJson` writes.
 - `AudShellCodec.encode(message)` frames a message: a 4-byte little-endian
@@ -163,8 +171,7 @@ Future<void> main() async {
 - Without `editor` in `plugin.json` the plugin shows the DAW's generic
   view
 - The test host (`host.js`), the RealtimeSanitizer and `--editor` are
-  macOS only; on Windows `host.js` runs `--ports` and
-  `--stays` alone
+  macOS only; on Windows `host.js` runs `--ports` and `--stays` alone
 - A DAW hears of controllers at the second MIDI input through `IMidiMapping`;
   `IMidiMapping2` is not answered
 
@@ -202,13 +209,6 @@ Future<void> main() async {
     plays; the DAW hears that its project and maybe the latency changed.
   - Input: with `inputs` 1 in `plugin.json` an auxiliary stereo bus, off until
     the DAW switches it on; most DAWs show it as a side-chain.
-  - MIDI ports: with `midiPorts` in `plugin.json` that many event outputs behind
-    "MIDI Out", which the editor names and plays one by one; the DAW hears
-    `kIoTitlesChanged` once per change, and the state keeps the names. With
-    `remoteInput` a second event input under this name, whose notes, controllers,
-    pressure and pitch bend go to the editor with their sample positions and not
-    into the graph; its controllers are up to 2,080 more hidden parameters. The tail
-    is infinite with either, so that a DAW goes on processing a silent instance.
   - Assets: the content of the app the plugin ships in, found through the
     link a DAW loads it by, or through the app's bundle id.
   - Symbol hygiene (plugin-004): the bundle exports only the three VST3
@@ -233,17 +233,20 @@ Future<void> main() async {
   the graph while blocks of 128 frames render in realtime: no late block, notes
   at their frames, the same sound from the saved state, the input. `host.js`
   also plays a state of version 1.0.0 (`test/host/fixtures`).
-- `host.js --ports` runs the plugin of `test/host/ports`: its editor names 64
-  outputs, plays them at their frames and answers the second input; what one
-  platform checks the other does too (`test/host/aud_vst3_port_checks.hpp`). It
-  also measures the way from the second input to the editor and back.
-- `host.js --stays` runs the same plugin with an editor that stays: it starts
-  without a view for a project that has its graph, plays on while views come and go,
-  comes back after a crash and ends with the instance and with the host.
-- The trial plugin (`test/trial`, `scripts/trial.js`): no part of the shell, but a
-  plugin that writes down what a DAW does with 64 MIDI outputs, two further MIDI
-  inputs and up to 64 audio inputs, in `AudPortTrial.log` in the home folder.
-  Its switches are parameters of the DAW's generic view.
+- `host.js --ports` runs the checks of `test/host/aud_vst3_port_checks.cpp`
+  on the plugin of `test/host/ports`, 64 outputs and a second input, whose
+  editor `test/host/port_editor.dart` names the outputs, plays at them and
+  answers the second input: names, events at their output and frame, the room,
+  the counts, held notes, the state and the way of the second input.
+- `host.js --stays` runs those of `test/host/aud_vst3_stay_checks.cpp` on the same
+  plugin with an editor that stays, `test/host/stay_editor.dart`: it starts
+  without a view for a project that has its graph, plays on while views come and
+  go, comes back after a crash and ends with the instance and with the host. They
+  also measure the way of the second input while the UI thread is busy, and fill
+  the event list of the DAW.
+- `trial.js` builds the test instrument of `test/trial` with many outputs and
+  inputs, and the bus check host; `--check` runs it, `--install` installs it
+  for a look in a DAW (`test/trial/README.md`).
 - The editor (decision plugin-003, variant S; `src/aud_vst3_editor.mm`):
   the Flutter app the configuration names under `editor`, copied into the
   bundle's `Contents/Helpers` by `build-plugin.js --editor <app>`. One
@@ -259,11 +262,13 @@ Future<void> main() async {
   0.1 s, and ends the notes the editor holds when the editor ends. Plugin
   and editor log visibility changes, late frames and stalls to the unified
   log; `AUD_VST3_LOG=<file>` collects their lines in a test.
-- An editor that stays (`"editorLifetime": "instance"`): it belongs to its instance
-  and not to a view. It starts with the first view, or with `setActive` when the state
-  holds a graph an editor made, and ends with `terminate`. On Windows a view that
-  goes waits 300 ms at most until the editor has left its window (`hide`, `hidden`).
-  A state the DAW restores brings it a new welcome.
+- An editor that stays belongs to its instance and not to a view. It starts with
+  the first view, or with `setActive` when the state holds a graph an editor made,
+  and ends with `terminate`. On Windows a view that goes waits 300 ms at most until
+  the editor has left its window (`hide`, `hidden`). A state the DAW restores
+  brings it a new welcome. What both platforms say and hear is in
+  `src/aud_vst3_protocol.cpp`; the MIDI of the second input goes past the UI
+  thread of the DAW.
 - Windows (ticket 38, decisions plugin-008 and plugin-009): the bundle is
   an x86-64 DLL in `Contents\x86_64-win`, built by the clang++ of Visual
   Studio against the static C++ runtime; it exports only `GetPluginFactory`,
@@ -273,8 +278,9 @@ Future<void> main() async {
   `plugin.json`. The editor is an executable (`editor`:
   `containing-folder:<exe>`) the plugin starts with `--plugin-editor
   --socket <path> --token <hex> --instance <n> --parent <window>` for an
-  instance with an open view, or with `--parent 0` for one that stays, in a job object: it makes its Flutter view a child of the
-  plugin's window and talks over a Unix domain socket in `%TEMP%`
+  instance with an open view, or with `--parent 0` for one that stays, in a job
+  object: it makes its Flutter view a child of the plugin's window and talks over
+  a Unix domain socket in `%TEMP%`
   (`src/aud_vst3_editor_win.cpp`). The logs go to the debugger's output
   (`OutputDebugString`).
 
@@ -313,9 +319,6 @@ the SDK's validator on the bundles of `build/vst3` or on the given ones.
 rendered offline with presets (`--render 0,13,27 --presets 28`), played
 live, its preset restored with the project, its editor shown and captured
 (`--plugin <name>`, `--show-editor s`).
-`trial.js` builds the trial plugin, checks its MIDI buses and copies it into the
-VST3 folder with `--install`; `trial.js --check <bundle>` looks at those of another
-plugin.
 `vendor-vst3sdk.js` vendors the subset of the VST3 SDK into
 `src/third_party/vst3sdk` and writes `src/third_party/NOTICES.md`.
 

@@ -5,25 +5,14 @@
 // found in the LICENSE file in the root of this package.
 
 // The editor of the test plugin in test/host/ports: without a window it names
-// the MIDI outputs of its instance, plays them and answers what arrives at the
-// second input. scripts/host.js --ports compiles it; the plugin starts it, the
-// checks of aud_vst3_port_checks.cpp tell it what to do through the second
-// input and read the lines it prints.
+// the MIDI outputs of its instance, plays at them and answers its second
+// input. scripts/host.js --ports compiles it and puts it into the bundle; the
+// plugin starts it, the checks of aud_vst3_port_checks.cpp listen to what
+// leaves the outputs and read the lines it prints.
 //
-// It answers a message of the channels 1 to 15 with the same message at output
-// 16 + its channel, a fixed time behind it, or at once. Controllers of channel
-// 16 are orders, by their number:
-//
-// - 1: names all outputs, `Part <n>` for the value 1, `Voice <n>` for 2
-// - 2: answers at once for 0, a frame behind the cause for 127, which is always
-//   too late, else value * 256 frames behind it
-// - 3: plays one of everything at the outputs 2 and 40, a second ahead
-// - 4: plays value timed controllers at every output, a second ahead
-// - 5: holds a note at the outputs 1, 30 and 64
-// - 6: ends without a word
-// - 7: prints what it heard and what got lost
-// - 8: changes the graph, so that the state has one of an editor
-// - 9: does not answer any more when a view goes
+// It answers every message of the second input twice: at once at output 2,
+// which tells how long the way took, and at output 1 kEchoFrames behind the
+// frame the message arrived at, which has to leave at exactly that frame.
 
 // ignore_for_file: avoid_print
 
@@ -33,161 +22,167 @@ import 'dart:io';
 
 import 'package:aud_audio_vst3/aud_audio_vst3.dart';
 
+/// How far behind its message an answer at output 1 leaves.
+const kEchoFrames = 9600;
+
+/// The timed controllers each output gets in the check of the room.
+const kRoomPerOutput = 100;
+
 Future<void> main(List<String> args) async {
   String option(String name) => args[args.indexOf(name) + 1];
+  final instance = int.parse(option('--instance'));
   final hello = AudShellHello(
     token: option('--token'),
-    instance: int.parse(option('--instance')),
+    instance: instance,
     pid: pid,
   );
-  // A descriptor it inherits on macOS, a socket file on Windows.
   final client = args.contains('--fd')
       ? await AudShellClient.fromFd(int.parse(option('--fd')), hello)
       : await AudShellClient.connect(option('--socket'), hello);
-  _Editor(client).run();
+  // The plugin ends the connection: the editor quits.
+  client.messages.listen((_) {}, onDone: () => exit(0));
+  try {
+    await _play(client, instance);
+  } on Object catch (error) {
+    _report('failed', {'error': '$error'});
+  }
 }
 
 void _report(String step, [Map<String, Object?> values = const {}]) =>
     print(jsonEncode({'editor': step, ...values}));
 
-class _Editor {
-  _Editor(this._client);
+Future<void> _play(AudShellClient client, int instance) async {
+  final messages = client.messages;
+  void send(AudShellMessage message) => client.send(message);
+  final welcome = await messages.firstWhere(
+    (message) => message is AudShellWelcome,
+  ) as AudShellWelcome;
+  final outputs = welcome.midiPorts;
+  _report('welcome', {
+    'version': welcome.version,
+    'midiPorts': outputs,
+    'hasRemoteInput': welcome.hasRemoteInput,
+  });
 
-  final AudShellClient _client;
-  int _instance = 0;
-  int _ports = 0;
-
-  /// How far behind its cause an answer leaves, null for at once.
-  int? _delay;
-
-  /// The last sample position the plugin told, for what starts by itself.
-  int _position = 0;
-  int _heard = 0;
-  AudShellMidiStatus? _status;
-  bool _answersHide = true;
-
-  void run() => _client.messages.listen(_receive, onDone: () => exit(0));
-
-  void _receive(AudShellMessage message) {
-    switch (message) {
-      case AudShellWelcome():
-        _instance = message.instance;
-        _ports = message.midiPorts;
-        _report('welcome', {
-          'version': message.version,
-          'ports': _ports,
-          'remote': message.hasRemoteInput ? 1 : 0,
-          'stays': message.editorStays ? 1 : 0,
-          'pid': pid,
-        });
-        _name('Part');
-      case AudShellTransport():
-        _position = message.samplePosition;
-      case AudShellRemoteMidi():
-        message.events.forEach(_answer);
-      case AudShellHide():
-        if (_answersHide) _client.send(AudShellHidden(instance: _instance));
-      case AudShellMidiStatus():
-        _status = message;
-      default:
-        break;
+  // The second input: each message back at once and at its frame.
+  var refused = 0;
+  messages.listen((message) {
+    if (message is AudShellMidiStatus) {
+      refused = message.refused;
+      _report('status', {
+        'refused': message.refused,
+        'late': message.late,
+        'remoteLost': message.remoteLost,
+      });
     }
-  }
-
-  void _name(String what) => _client.send(
-    AudShellPortNames([
-      for (var i = 1; i <= _ports; i++) '$what $i',
-    ], instance: _instance),
-  );
-
-  void _play(List<int> bytes, int port, {int? at}) => _client.send(
-    AudShellMidi(bytes, at: at, port: port, instance: _instance),
-  );
-
-  void _answer(AudShellRemoteEvent event) {
-    final channel = event.bytes.first & 0x0F;
-    if (channel == 15) {
-      if (event.bytes.first & 0xF0 == 0xB0) {
-        _obey(event.bytes[1], event.bytes[2]);
-      }
-      return;
+    if (message is! AudShellRemoteMidi) return;
+    for (final event in message.events) {
+      send(AudShellMidi(event.bytes, port: 2, instance: instance));
+      send(
+        AudShellMidi(
+          event.bytes,
+          at: event.at + kEchoFrames,
+          port: 1,
+          instance: instance,
+        ),
+      );
+      _report('remote', {'bytes': event.bytes, 'at': event.at});
     }
-    _heard += 1;
-    final delay = _delay;
-    _play(
-      event.bytes,
-      17 + channel,
-      at: delay == null ? null : event.at + delay,
+  });
+
+  // The names, then the same once more, which the host must not hear of.
+  final names = [for (var i = 1; i <= outputs; i++) 'Out $i'];
+  send(AudShellPortNames(names, instance: instance));
+  send(AudShellPortNames(names, instance: instance));
+  _report('named');
+
+  // A note, a controller, the pressure and a bend at each output, one frame
+  // apart, and the end of each note half a second later.
+  final transport = await messages.firstWhere(
+    (message) => message is AudShellTransport,
+  ) as AudShellTransport;
+  final at = transport.samplePosition + 24000;
+  for (var port = 1; port <= outputs; port++) {
+    final channel = (port - 1) % 16;
+    send(
+      AudShellMidi(
+        [
+          0x90 | channel, 60, 100, //
+          0xB0 | channel, 7, 100,
+          0xD0 | channel, 50,
+          0xE0 | channel, 0, 96,
+        ],
+        at: at + port,
+        port: port,
+        instance: instance,
+      ),
+    );
+    send(
+      AudShellMidi(
+        [0x80 | channel, 60, 0],
+        at: at + 24000 + port,
+        port: port,
+        instance: instance,
+      ),
     );
   }
+  _report('notes', {'at': at});
 
-  void _obey(int order, int value) {
-    // The transport is told some thirty times a second at most: a second ahead
-    // is enough.
-    final at = _position + 48000;
-    switch (order) {
-      case 1:
-        _name(value == 1 ? 'Part' : 'Voice');
-      case 2:
-        _delay = switch (value) {
-          0 => null,
-          127 => 1,
-          _ => value * 256,
-        };
-        _report('delay$value');
-      case 3:
-        for (final port in [2, 40]) {
-          _play([0x91, 60, 100], port, at: at + port);
-          _play([0xB1, 74, 11], port, at: at + port + 100);
-          _play([0xA1, 60, 12], port, at: at + port + 200);
-          _play([0xD1, 13], port, at: at + port + 300);
-          _play([0xE1, 14, 15], port, at: at + port + 400);
-          _play([0x81, 60, 0], port, at: at + port + 500);
-        }
-        _report('notes', {'at': at});
-      case 4:
-        for (var i = 0; i < value; i++) {
-          for (var port = 1; port <= _ports; port++) {
-            _play([0xB0, 1, i], port, at: at + i * 10);
-          }
-        }
-        _report('controllers$value', {'at': at});
-      case 5:
-        for (final port in [1, 30, 64]) {
-          _play([0x90, 50 + port ~/ 10, 100], port);
-        }
-        _report('holds');
-      case 6:
-        exit(3);
-      case 7:
-        // Behind the next word of the plugin about what got lost.
-        Timer(const Duration(milliseconds: 250), () {
-          _report('status$value', {
-            'heard': _heard,
-            'refused': _status?.refused ?? 0,
-            'late': _status?.late ?? 0,
-            'remoteLost': _status?.remoteLost ?? 0,
-          });
-        });
-      case 8:
-        _client.send(
-          AudShellGraph(const {
-            'kind': 'edit',
-            'id': 1,
-            'edits': [
-              {
-                'op': 'param',
-                'node': 'filter',
-                'param': 'cutoff',
-                'value': 900,
-              },
-            ],
-          }, instance: _instance),
-        );
-        _report('edited');
-      case 9:
-        _answersHide = false;
-        _report('silent');
+  await _waitFor(messages, 'room');
+  // 100 timed controllers at each output, none refused, two seconds ahead:
+  // sending them takes time.
+  final now = await messages.firstWhere(
+    (message) => message is AudShellTransport,
+  ) as AudShellTransport;
+  final room = now.samplePosition + 96000;
+  for (var port = 1; port <= outputs; port++) {
+    final channel = (port - 1) % 16;
+    for (var i = 0; i < kRoomPerOutput; i++) {
+      send(
+        AudShellMidi(
+          [0xB0 | channel, 1, i],
+          at: room + i,
+          port: port,
+          instance: instance,
+        ),
+      );
     }
   }
+  _report('room', {'at': room, 'refused': refused});
+
+  await _waitFor(messages, 'overflow');
+  // Far more than there is room for, nine seconds ahead.
+  final far = room + 9 * 48000;
+  for (var i = 0; i < 20000; i++) {
+    send(
+      AudShellMidi([0xB0, 2, i % 128], at: far, port: 1, instance: instance),
+    );
+  }
+  _report('overflowed');
+
+  await _waitFor(messages, 'hold');
+  // Notes that nobody ends but the plugin, when the editor goes.
+  for (final port in [1, 17, outputs]) {
+    send(AudShellMidi([0x90, 70, 100], port: port, instance: instance));
+  }
+  _report('holding');
+}
+
+/// Waits until the host asks for [step]: it plays the note of the step's
+/// number at "MIDI In" of the instance, which the editor cannot hear, so the
+/// host sends a remote controller 3 with the step's number instead.
+Future<void> _waitFor(Stream<AudShellMessage> messages, String step) {
+  const steps = {'room': 1, 'overflow': 2, 'hold': 3};
+  final number = steps[step]!;
+  return messages.firstWhere(
+    (message) =>
+        message is AudShellRemoteMidi &&
+        message.events.any(
+          (event) =>
+              event.bytes.length == 3 &&
+              event.bytes[0] == 0xBF &&
+              event.bytes[1] == 3 &&
+              event.bytes[2] == number,
+        ),
+  );
 }

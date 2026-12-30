@@ -46,18 +46,33 @@ found in the LICENSE file in the root of this package.
 - One process serves all instances. The ten seconds count from the moment when no
   view is open and no instance keeps it
 
+## What it plays then
+
+- An editor that plays without a window plays also while the DAW is busy. The MIDI of
+  the second input reaches it past the UI thread: with that thread busy for 10 ms at a
+  time an answer took 17 ms in the middle, it takes 7 ms now
+- The event list of a DAW may be full. What it does not take leaves with the next
+  block, in its order; a note never loses its end
+- The DAW hands over the controllers of a block apart from its notes. The editor gets
+  them together, by time
+
 ## Proof
 
 - `node scripts/host.js --stays`: a project is loaded and set active, and the editor
   answers a note at the second input without a view. Ten views open and close while
   500 notes go: none is lost, none hangs, the editor is the same. It comes back
   after it ended, and nothing is left when the instance or the host ends
-- `host.js`, `--graph`, `--ports` and the validator pass as before
+- The same run measures the way from the second input to the editor and back: 1.5 ms
+  in the middle with blocks of 128 frames, 5.5 ms with 512, single ones up to 11 ms, or
+  28 ms with a busy UI thread
+- `host.js`, `--graph`, the validator and `--ports` pass, the latter now on a Mac as
+  well
 
 ## Open Points
 
 - The Windows half ran on an imitation of the Windows calls on a Mac, with the same
   checks. It is not compiled for Windows
+- The way back, from the editor into the plugin, still passes the UI thread
 - A real editor has to leave the window itself when it hears `hide`, and to take its
   window from `place`
 - An edit of a parameter still needs a view: gestures belong to it

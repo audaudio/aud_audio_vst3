@@ -34,24 +34,39 @@ Midi midiOf(const AudEvent& event) {
 
 int main() {
   group("parameter ids", [] {
-    test("cover 16 channels of 130 controllers for each input", [] {
+    test("cover 16 channels of 130 controllers", [] {
       expectEqual(midiParamId(0, 0), kMidiParamBase);
       expectEqual(midiParamId(15, 129), kMidiParamBase + 16 * 130 - 1);
-      expectEqual(midiParamId(0, 0, kRemoteInput), kMidiParamBase + 16 * 130);
-      uint32_t bus = 99, channel = 99, controller = 99;
-      expectEqual(midiParamOf(midiParamId(3, 74), &bus, &channel, &controller), true);
-      expectEqual(bus, kGraphInput);
+      uint32_t channel = 99, controller = 99;
+      expectEqual(midiParamOf(midiParamId(3, 74), &channel, &controller), true);
       expectEqual(channel, 3u);
       expectEqual(controller, 74u);
-      expectEqual(midiParamOf(midiParamId(15, 129, kRemoteInput), &bus, &channel,
-                              &controller),
-                  true);
-      expectEqual(bus, kRemoteInput);
+      expectEqual(midiParamOf(kMidiParamBase - 1, &channel, &controller), false);
+      expectEqual(midiParamOf(kMidiParamBase + 2 * 16 * 130, nullptr, nullptr), false);
+    });
+    test("cover a second event input behind the first", [] {
+      expectEqual(midiParamId(0, 0, 1), kMidiParamBase + 16 * 130);
+      uint32_t channel = 99, controller = 99, bus = 99;
+      expectEqual(midiParamOf(midiParamId(15, 129, 1), &channel, &controller, &bus), true);
       expectEqual(channel, 15u);
       expectEqual(controller, 129u);
-      expectEqual(midiParamOf(kMidiParamBase - 1, &bus, &channel, &controller), false);
-      expectEqual(midiParamOf(kMidiParamBase + 2 * 16 * 130, nullptr, nullptr, nullptr),
-                  false);
+      expectEqual(bus, 1u);
+      expectEqual(midiParamOf(midiParamId(2, 7), &channel, &controller, &bus), true);
+      expectEqual(bus, 0u);
+    });
+    test("give the bytes of a controller, the pressure and a bend", [] {
+      uint8_t bytes[3] = {};
+      expectEqual(static_cast<int>(midiParamBytes(3, 74, 1.0, bytes)), 3);
+      expectEqual(static_cast<int>(bytes[0]), 0xB3);
+      expectEqual(static_cast<int>(bytes[1]), 74);
+      expectEqual(static_cast<int>(bytes[2]), 127);
+      expectEqual(static_cast<int>(midiParamBytes(0, kMidiChannelPressure, 0.5, bytes)), 2);
+      expectEqual(static_cast<int>(bytes[0]), 0xD0);
+      expectEqual(static_cast<int>(bytes[1]), 64);
+      expectEqual(static_cast<int>(midiParamBytes(1, kMidiPitchBend, 0.5, bytes)), 3);
+      expectEqual(static_cast<int>(bytes[0]), 0xE1);
+      expectEqual(static_cast<int>(bytes[1]), 0);
+      expectEqual(static_cast<int>(bytes[2]), 64);
     });
   });
 

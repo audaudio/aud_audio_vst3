@@ -271,22 +271,24 @@ Future<void> main() async {
   Noten, Controller, Druck und Pitchbend mit ihrer Sample-Position an den Editor
   gehen und nicht in den Graphen; seine Controller sind bis zu 2.080 weitere
   versteckte Parameter. Mit beidem ist das Ausklingen unendlich, damit eine DAW eine
-  stille Instanz weiter verarbeitet.
+  stille Instanz weiter verarbeitet. Was in der Event-Liste der DAW keinen Platz
+  hat, geht mit dem nächsten Block hinaus.
 - `host.js --ports` startet das Plugin aus `test/host/ports`: Sein Editor benennt 64
   Ausgänge, spielt sie zu ihren Frames und beantwortet den zweiten Eingang; beide
-  Plattformen prüfen dasselbe (`test/host/aud_vst3_port_checks.hpp`). Es misst auch
-  den Weg vom zweiten Eingang zum Editor und zurück.
+  Plattformen prüfen dasselbe (`test/host/aud_vst3_port_checks.hpp`).
 - Ein Editor, der bleibt (`"editorLifetime": "instance"`): Er gehört seiner Instanz
   und keiner Ansicht. Er startet mit der ersten Ansicht oder mit `setActive`, wenn der
   Zustand einen Graphen eines Editors enthält, und endet mit `terminate`. Unter Windows
   wartet eine Ansicht, die geht, höchstens 300 ms, bis der Editor ihr Fenster verlassen
   hat (`hide`, `hidden`). Ein Zustand, den die DAW zurückholt, bringt ihm eine neue
-  Begrüßung. `host.js --stays` prüft es.
+  Begrüßung. `host.js --stays` prüft es (`test/host/aud_vst3_stay_checks.hpp`),
+  misst den Weg vom zweiten Eingang zum Editor und zurück, auch während der
+  UI-Thread beschäftigt ist, und füllt die Event-Liste der DAW.
 - Das Versuchs-Plugin (`test/trial`, `scripts/trial.js`): kein Teil der Shell,
   sondern ein Plugin, das in `AudPortTrial.log` im Home-Ordner aufschreibt, was
   eine DAW mit 64 MIDI-Ausgängen, zwei weiteren MIDI-Eingängen und bis zu 64
   Audio-Eingängen tut. Seine Schalter sind Parameter in der generischen View der
-  DAW.
+  DAW (`test/trial/README.md`).
 
 ## Status
 
@@ -325,9 +327,8 @@ ein installiertes Plugin in REAPER: gefunden, offline mit Presets
 gerendert (`--render 0,13,27 --presets 28`), live gespielt, sein Preset
 mit dem Projekt wiederhergestellt, sein Editor gezeigt und aufgenommen
 (`--plugin <name>`, `--show-editor s`). `trial.js` baut das Versuchs-Plugin,
-prüft seine MIDI-Busse und kopiert es mit `--install` in den VST3-Ordner;
-`trial.js --check <bundle>` sieht sich die eines anderen Plugins an.
-`vendor-vst3sdk.js` übernimmt die
+prüft mit `--check` seine MIDI-Busse und kopiert es mit `--install` in den
+VST3-Ordner. `vendor-vst3sdk.js` übernimmt die
 Teilmenge des VST3 SDK nach `src/third_party/vst3sdk` und schreibt
 `src/third_party/NOTICES.md`.
 
