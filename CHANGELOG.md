@@ -14,9 +14,10 @@
 - Check MIDI ports end to end with a test editor
 - Describe MIDI outputs, the second input and their checks
 - Share the host sources and use example identifiers
+- Share the test instance and split the port checks
 
-hostSources() of build-plugin.js builds both test hosts
-The test instrument and the ports plugin use example identifiers
+aud_vst3_test_instance.hpp holds Handler, Instance and the choice of the class for both test hosts
+runPortChecks runs one function per check group
 
 ## 1.1.2 - 2026-12-27
 

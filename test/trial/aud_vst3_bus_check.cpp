@@ -44,8 +44,12 @@
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/vst/hosting/processdata.h"
 
+#include "../host/aud_vst3_test_instance.hpp"
+
 using namespace Steinberg;
 using namespace Steinberg::Vst;
+using aud_vst3_test::Handler;
+using aud_vst3_test::Instance;
 
 namespace {
 
@@ -62,78 +66,8 @@ void expect(const char* what, long long expected, long long actual) {
   if (!ok) ++failures;
 }
 
-std::string utf8(const String128 text) {
-  std::string out;
-  for (int i = 0; i < 128 && text[i] != 0; ++i) {
-    out.push_back(text[i] < 128 ? static_cast<char>(text[i]) : '?');
-  }
-  return out;
-}
-
-// #############################################################################
-// Counts the announcements of a plugin by their flags.
-class Handler : public IComponentHandler {
- public:
-  tresult PLUGIN_API beginEdit(ParamID) SMTG_OVERRIDE { return kResultOk; }
-  tresult PLUGIN_API performEdit(ParamID, ParamValue) SMTG_OVERRIDE {
-    return kResultOk;
-  }
-  tresult PLUGIN_API endEdit(ParamID) SMTG_OVERRIDE { return kResultOk; }
-  tresult PLUGIN_API restartComponent(int32 flags) SMTG_OVERRIDE {
-    if (flags & kIoTitlesChanged) ++titles;
-    return kResultOk;
-  }
-  tresult PLUGIN_API queryInterface(const TUID iid, void** obj) SMTG_OVERRIDE {
-    QUERY_INTERFACE(iid, obj, FUnknown::iid, IComponentHandler)
-    QUERY_INTERFACE(iid, obj, IComponentHandler::iid, IComponentHandler)
-    *obj = nullptr;
-    return kNoInterface;
-  }
-  uint32 PLUGIN_API addRef() SMTG_OVERRIDE { return 1; }
-  uint32 PLUGIN_API release() SMTG_OVERRIDE { return 1; }
-
-  int titles = 0;
-};
-
 HostApplication host;
 Handler handler;
-
-// #############################################################################
-// One instance of the class: component and controller, which is the same
-// object for a single component.
-struct Instance {
-  explicit Instance(const VST3::Hosting::ClassInfo& info,
-                    const VST3::Hosting::PluginFactory& factory) {
-    component = factory.createInstance<IComponent>(info.ID());
-    if (!component || component->initialize(&host) != kResultOk) {
-      std::printf("FAIL the class does not initialize\n");
-      std::exit(100);
-    }
-    controller = FUnknownPtr<IEditController>(component);
-    if (controller) controller->setComponentHandler(&handler);
-    processor = FUnknownPtr<IAudioProcessor>(component);
-  }
-
-  ~Instance() {
-    if (controller) controller->setComponentHandler(nullptr);
-    component->terminate();
-  }
-
-  // The names of the buses of `type` in `dir`.
-  std::vector<std::string> names(MediaType type, BusDirection dir) const {
-    std::vector<std::string> out;
-    for (int32 i = 0; i < component->getBusCount(type, dir); ++i) {
-      BusInfo info{};
-      component->getBusInfo(type, dir, i, info);
-      out.push_back(utf8(info.name));
-    }
-    return out;
-  }
-
-  IPtr<IComponent> component;
-  IPtr<IEditController> controller;
-  IPtr<IAudioProcessor> processor;
-};
 
 void list(const char* what, const std::vector<std::string>& names) {
   std::printf("%s: %zu", what, names.size());
@@ -195,22 +129,15 @@ int main(int argc, char** argv) {
     return 100;
   }
   const VST3::Hosting::PluginFactory& factory = module->getFactory();
-  const VST3::Hosting::ClassInfo* chosen = nullptr;
-  std::vector<VST3::Hosting::ClassInfo> infos = factory.classInfos();
-  for (const auto& info : infos) {
-    if (info.category() != kVstAudioEffectClass) continue;
-    if (className.empty() || info.name() == className) {
-      chosen = &info;
-      break;
-    }
-  }
+  const std::vector<VST3::Hosting::ClassInfo> infos = factory.classInfos();
+  const VST3::Hosting::ClassInfo* chosen = aud_vst3_test::audioClass(infos, className);
   if (chosen == nullptr) {
     std::printf("FAIL no class %s\n", className.c_str());
     return 100;
   }
   std::printf("class \"%s\"\n", chosen->name().c_str());
 
-  Instance instance(*chosen, factory);
+  Instance instance(*chosen, factory, &host, &handler);
   IComponent& component = *instance.component;
   IAudioProcessor& processor = *instance.processor;
   if (!stateFile.empty()) {
@@ -325,7 +252,7 @@ int main(int argc, char** argv) {
     MemoryStream stream;
     component.getState(&stream);
     stream.seek(0, IBStream::kIBSeekSet, nullptr);
-    Instance other(*chosen, factory);
+    Instance other(*chosen, factory, &host, &handler);
     other.component->setState(&stream);
     const std::vector<std::string> restored = other.names(kEvent, kOutput);
     list("event outputs of a second instance after the state", restored);

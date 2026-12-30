@@ -200,7 +200,7 @@ async function main() {
       throw new Error(`Unknown option ${arg}`);
     }
   }
-  const headers = headersHash([sdkDir, trialDir]);
+  const headers = headersHash([sdkDir, trialDir, path.join(root, 'test', 'host')]);
   const bundle = await buildBundle(headers);
   const binary = await buildCheck(headers);
   console.log(`Built ${bundle} and ${binary}`);
