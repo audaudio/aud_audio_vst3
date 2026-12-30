@@ -6,14 +6,15 @@
 
 - Add a test instrument with many MIDI ports
 - Add MIDI outputs that the editor names
+- Add a second MIDI input that reaches the editor
+
+An auxiliary event input named by remoteInput
+A second set of hidden controller parameters for it
+Its notes and controllers go to Engine::pushRemote, not the graph
 
 ### Changed
 
 - Send editor MIDI to the output it names
-
-Write the port of a message into busIndex
-Report an infinite tail with MIDI ports or a remote input
-Tell an editor of version 5 what its MIDI lost
 
 ## 1.1.2 - 2026-12-27
 

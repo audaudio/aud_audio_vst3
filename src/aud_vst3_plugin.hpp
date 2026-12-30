@@ -36,6 +36,7 @@
 
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstevents.h"
 
 #include "aud_spsc_queue.hpp"
 
@@ -305,8 +306,10 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // [realtime] The parts of process().
   void takeParams(Steinberg::Vst::ProcessData& data, Engine& engine,
                   uint32_t frames) AUD_VST3_NONBLOCKING;
-  void takeEvents(Steinberg::Vst::ProcessData& data,
+  void takeEvents(Steinberg::Vst::ProcessData& data, Engine& engine,
                   uint32_t frames) AUD_VST3_NONBLOCKING;
+  void takeRemote(const Steinberg::Vst::Event& event, int64_t at,
+                  Engine& engine) AUD_VST3_NONBLOCKING;
   void takeTransport(Steinberg::Vst::ProcessData& data, Engine& engine,
                      uint32_t frames) AUD_VST3_NONBLOCKING;
   void takeEditorMidi(Steinberg::Vst::ProcessData& data, Engine& engine,

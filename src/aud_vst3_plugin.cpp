@@ -33,7 +33,7 @@ namespace {
 
 // The name of a bus as the SDK keeps it.
 std::u16string utf16(const std::string& text) {
-  return VST3::StringConvert::convert(text);
+  return Steinberg::Vst::StringConvert::convert(text);
 }
 
 // The header of the plugin state: magic, version, length, then the state
@@ -152,6 +152,12 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   }
   addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
   addEventInput(STR16("MIDI In"), kMidiChannels);
+  // The second input: what arrives there goes to the editor, not the graph.
+  if (!settings_.remoteInput.empty()) {
+    const std::u16string name = utf16(settings_.remoteInput);
+    addEventInput(reinterpret_cast<const TChar*>(name.c_str()), kMidiChannels,
+                  kAux, BusInfo::kDefaultActive);
+  }
   // What the editor plays goes to the DAW, which records it on a MIDI track.
   addEventOutput(STR16("MIDI Out"), kMidiChannels);
   // The further outputs exist from the start, whatever the state: a DAW counts
@@ -245,18 +251,25 @@ void Plugin::addParameters() {
 }
 
 void Plugin::addMidiParameters() {
-  midiParams_.assign(kMidiChannels * kMidiControllers, false);
-  for (uint32_t channel = 0; channel < kMidiChannels; ++channel) {
-    for (uint32_t controller = 0; controller < kMidiControllers; ++controller) {
-      const uint32_t id = midiParamId(channel, controller);
-      // A graph parameter whose stable id falls here keeps it.
-      if (parameters.getParameter(id) != nullptr) continue;
-      String128 title;
-      writeUtf16(titleOf(channel, controller), title, 128);
-      parameters.addParameter(title, nullptr, 0,
-                              controller == kMidiPitchBend ? 0.5 : 0,
-                              ParameterInfo::kIsHidden, id);
-      midiParams_[channel * kMidiControllers + controller] = true;
+  // A second set for the second input, behind the first.
+  const uint32_t buses = settings_.remoteInput.empty() ? 1 : kMidiParamBuses;
+  midiParams_.assign(buses * kMidiParamsPerBus, false);
+  for (uint32_t bus = 0; bus < buses; ++bus) {
+    for (uint32_t channel = 0; channel < kMidiChannels; ++channel) {
+      for (uint32_t controller = 0; controller < kMidiControllers; ++controller) {
+        const uint32_t id = midiParamId(channel, controller, bus);
+        // A graph parameter whose stable id falls here keeps it.
+        if (parameters.getParameter(id) != nullptr) continue;
+        String128 title;
+        writeUtf16((bus > 0 ? settings_.remoteInput + " " : std::string()) +
+                       titleOf(channel, controller),
+                   title, 128);
+        parameters.addParameter(title, nullptr, 0,
+                                controller == kMidiPitchBend ? 0.5 : 0,
+                                ParameterInfo::kIsHidden, id);
+        midiParams_[bus * kMidiParamsPerBus + channel * kMidiControllers + controller] =
+            true;
+      }
     }
   }
 }
@@ -604,7 +617,7 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
     // event output.
     if (frames > 0) takeEditorMidi(data, *engine, frames);
     takeParams(data, *engine, frames);
-    takeEvents(data, frames);
+    takeEvents(data, *engine, frames);
     uint32_t channels = 0;
     float** outputs = takeOutputs(data, frames, &channels);
     if (frames > 0 && outputs != nullptr) {
@@ -721,15 +734,22 @@ void Plugin::takeParams(ProcessData& data, Engine& engine,
     if (points <= 0) continue;
     uint32_t channel = 0;
     uint32_t controller = 0;
-    if (midiParamOf(id, &channel, &controller)) {
+    uint32_t bus = 0;
+    if (midiParamOf(id, &channel, &controller, &bus)) {
       // Every point: a control change is an event, not a value.
       for (int32 p = 0; p < points; ++p) {
         int32 offset = 0;
         ParamValue value = 0;
         if (queue->getPoint(p, offset, value) != kResultTrue) continue;
-        addEvent(midiParamEvent(
-            channel, controller, value,
-            std::min(static_cast<uint32_t>(std::max(0, offset)), last)));
+        const uint32_t at = std::min(static_cast<uint32_t>(std::max(0, offset)), last);
+        if (bus == 0) {
+          addEvent(midiParamEvent(channel, controller, value, at));
+        } else if (!settings_.remoteInput.empty()) {
+          RemoteEvent event;
+          event.size = midiParamBytes(channel, controller, value, event.bytes);
+          event.at = engine.samplePosition() + at;
+          engine.pushRemote(event);
+        }
       }
       continue;
     }
@@ -764,16 +784,23 @@ void Plugin::takeParams(ProcessData& data, Engine& engine,
   }
 }
 
-void Plugin::takeEvents(ProcessData& data, uint32_t frames) AUD_VST3_NONBLOCKING {
+void Plugin::takeEvents(ProcessData& data, Engine& engine,
+                        uint32_t frames) AUD_VST3_NONBLOCKING {
   IEventList* events = data.inputEvents;
   if (events == nullptr) return;
   const uint32_t last = frames > 0 ? frames - 1 : 0;
+  const bool hasRemote = !settings_.remoteInput.empty();
   const int32 count = events->getEventCount();
   for (int32 i = 0; i < count; ++i) {
     Event e{};
     if (events->getEvent(i, e) != kResultOk) continue;
     const uint32_t offset =
         std::min(static_cast<uint32_t>(std::max(0, e.sampleOffset)), last);
+    // The second input: to the editor, with the position of the graph.
+    if (hasRemote && e.busIndex == 1) {
+      takeRemote(e, engine.samplePosition() + offset, engine);
+      continue;
+    }
     switch (e.type) {
       case Event::kNoteOnEvent: {
         const uint32_t channel = static_cast<uint32_t>(e.noteOn.channel) & 0xF;
@@ -799,6 +826,36 @@ void Plugin::takeEvents(ProcessData& data, uint32_t frames) AUD_VST3_NONBLOCKING
         break;
     }
   }
+}
+
+// A note or the pressure of a key that arrived at the second input.
+void Plugin::takeRemote(const Event& e, int64_t at,
+                        Engine& engine) AUD_VST3_NONBLOCKING {
+  RemoteEvent event;
+  event.size = 3;
+  event.at = at;
+  switch (e.type) {
+    case Event::kNoteOnEvent:
+      event.bytes[0] = static_cast<uint8_t>((e.noteOn.velocity > 0 ? 0x90 : 0x80) |
+                                            (e.noteOn.channel & 0x0F));
+      event.bytes[1] = static_cast<uint8_t>(e.noteOn.pitch & 0x7F);
+      event.bytes[2] = static_cast<uint8_t>(
+          e.noteOn.velocity > 0 ? std::max<uint32_t>(1, sevenBits(e.noteOn.velocity)) : 0);
+      break;
+    case Event::kNoteOffEvent:
+      event.bytes[0] = static_cast<uint8_t>(0x80 | (e.noteOff.channel & 0x0F));
+      event.bytes[1] = static_cast<uint8_t>(e.noteOff.pitch & 0x7F);
+      event.bytes[2] = static_cast<uint8_t>(sevenBits(e.noteOff.velocity));
+      break;
+    case Event::kPolyPressureEvent:
+      event.bytes[0] = static_cast<uint8_t>(0xA0 | (e.polyPressure.channel & 0x0F));
+      event.bytes[1] = static_cast<uint8_t>(e.polyPressure.pitch & 0x7F);
+      event.bytes[2] = static_cast<uint8_t>(sevenBits(e.polyPressure.pressure));
+      break;
+    default:
+      return;
+  }
+  engine.pushRemote(event);
 }
 
 // Where the block renders to. An output that is off may have no buffers: the
@@ -1093,16 +1150,19 @@ tresult PLUGIN_API Plugin::getMidiControllerAssignment(int32 busIndex,
                                                        int16 channel,
                                                        CtrlNumber controller,
                                                        ParamID& id) {
-  if (busIndex != 0 || channel < 0 ||
-      channel >= static_cast<int16>(kMidiChannels) || controller < 0 ||
-      controller >= static_cast<CtrlNumber>(kMidiControllers)) {
+  // The first input, and the second one where it is.
+  if (busIndex < 0 || static_cast<uint32_t>(busIndex) >= kMidiParamBuses ||
+      channel < 0 || channel >= static_cast<int16>(kMidiChannels) ||
+      controller < 0 || controller >= static_cast<CtrlNumber>(kMidiControllers)) {
     return kResultFalse;
   }
-  const uint32_t index = static_cast<uint32_t>(channel) * kMidiControllers +
+  const uint32_t bus = static_cast<uint32_t>(busIndex);
+  const uint32_t index = bus * kMidiParamsPerBus +
+                         static_cast<uint32_t>(channel) * kMidiControllers +
                          static_cast<uint32_t>(controller);
   if (index >= midiParams_.size() || !midiParams_[index]) return kResultFalse;
   id = midiParamId(static_cast<uint32_t>(channel),
-                   static_cast<uint32_t>(controller));
+                   static_cast<uint32_t>(controller), bus);
   return kResultTrue;
 }
 
