@@ -449,15 +449,18 @@ async function build(options) {
       bundle,
     ]);
   }
-  if (options.install) {
-    fs.mkdirSync(installDir, { recursive: true });
-    const target = path.join(installDir, bundleName);
-    removePath(target);
-    if (windows) fs.cpSync(bundle, target, { recursive: true });
-    else run('ditto', [bundle, target]);
-  }
+  if (options.install) installBundle(bundle);
   console.log(`Built ${bundle}${options.install ? ' (installed)' : ''}`);
   return bundle;
+}
+
+// Copies `bundle` into the user's VST3 folder, in the place of an older one.
+function installBundle(bundle) {
+  fs.mkdirSync(installDir, { recursive: true });
+  const target = path.join(installDir, path.basename(bundle));
+  removePath(target);
+  if (windows) fs.cpSync(bundle, target, { recursive: true });
+  else run('ditto', [bundle, target]);
 }
 
 // Links the DLL of a bundle on Windows (ticket 38) with lld-link: through a
@@ -495,12 +498,18 @@ function linkWindows(compiler, objects, packageRecipes, binary, objDir) {
   }
 }
 
-// The compile settings, for scripts/test-native.js and scripts/host.js.
+// The compile settings and the parts of a bundle, for scripts/test-native.js,
+// scripts/host.js and scripts/trial.js.
 module.exports = {
   root,
   sdkDir,
   buildDir,
   windows,
+  binaryFolder,
+  infoPlist,
+  linkWindows,
+  installBundle,
+  removePath,
   frameworks,
   systemLibraries,
   targetFlags,

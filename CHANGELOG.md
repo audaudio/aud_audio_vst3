@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add a trial plugin for MIDI ports in a DAW
+
+64 named MIDI outputs, two further MIDI inputs, up to 64 audio inputs, a log of what the DAW asks
+A check of the MIDI buses of a plugin without a DAW, for macOS and Windows
+Let the validator print more than a megabyte
+
 ## 1.1.2 - 2026-12-27
 
 ### Changed
@@ -67,6 +77,7 @@
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
+
 
 ## 0.4.0 - 2026-10-26
 
@@ -194,6 +205,7 @@
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
+
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -242,6 +254,7 @@
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
+
 
 ## 0.0.2 - 2026-10-08
 

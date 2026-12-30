@@ -26,7 +26,10 @@ const {
   root,
   sdkDir,
   buildDir,
+  windows,
   targetFlags,
+  sdkFlags,
+  forPlatform,
   run,
   hashOf,
   compileAll,
@@ -56,10 +59,12 @@ const hostSdkSources = [
   'public.sdk/source/common/commonstringconvert.cpp',
   'public.sdk/source/common/memorystream.cpp',
   'public.sdk/source/common/threadchecker_mac.mm',
+  'public.sdk/source/common/threadchecker_win32.cpp',
   'public.sdk/source/vst/hosting/eventlist.cpp',
   'public.sdk/source/vst/hosting/hostclasses.cpp',
   'public.sdk/source/vst/hosting/module.cpp',
   'public.sdk/source/vst/hosting/module_mac.mm',
+  'public.sdk/source/vst/hosting/module_win32.cpp',
   'public.sdk/source/vst/hosting/parameterchanges.cpp',
   'public.sdk/source/vst/hosting/pluginterfacesupport.cpp',
   'public.sdk/source/vst/hosting/processdata.cpp',
@@ -67,39 +72,47 @@ const hostSdkSources = [
   'public.sdk/source/vst/vstinitiids.cpp',
 ];
 
-async function buildHost() {
+// Compiles `files` with the hosting classes of the SDK and links them into the
+// program `name`, which finds `frameworks` on macOS; returns its path.
+async function buildHostProgram(name, files, frameworks = []) {
   const flags = [
     ...targetFlags,
     '-O2',
     '-DRELEASE=1',
     '-DSMTG_USE_STDATOMIC_H=1',
+    ...sdkFlags,
+    ...(windows ? ['-DNOMINMAX', '-D_CRT_SECURE_NO_WARNINGS'] : []),
     '-I',
     sdkDir,
   ];
-  const files = [
-    ...hostSdkSources.map((file) => path.join(sdkDir, file)),
-    path.join(root, 'test', 'host', 'aud_vst3_host.mm'),
+  const sources = [
+    ...hostSdkSources.filter(forPlatform).map((file) => path.join(sdkDir, file)),
+    ...files,
   ];
   const objDir = path.join(buildDir, 'host');
-  const objects = await compileAll('clang++', flags, files, objDir, headersHash([sdkDir]));
-  const binary = path.join(objDir, `aud_vst3_host-${hashOf(objects)}`);
+  const headers = headersHash([sdkDir, path.join(root, 'test', 'host')]);
+  const objects = await compileAll('clang++', flags, sources, objDir, headers);
+  const binary = path.join(objDir, `${name}-${hashOf(objects)}${windows ? '.exe' : ''}`);
   if (!fs.existsSync(binary)) {
     run('clang++', [
       ...targetFlags,
       '-o',
       binary,
       ...objects,
-      '-framework',
-      'Cocoa',
-      '-framework',
-      'IOSurface',
-      '-framework',
-      'QuartzCore',
-      '-framework',
-      'ImageIO',
+      ...(windows
+        ? ['-fuse-ld=lld', '-lole32', '-lshell32', '-luser32']
+        : ['Cocoa', ...frameworks].flatMap((framework) => ['-framework', framework])),
     ]);
   }
   return binary;
+}
+
+function buildHost() {
+  return buildHostProgram(
+    'aud_vst3_host',
+    [path.join(root, 'test', 'host', 'aud_vst3_host.mm')],
+    ['IOSurface', 'QuartzCore', 'ImageIO'],
+  );
 }
 
 // The plugin of test/host/graph with its editor, which Dart compiles into an app
@@ -157,7 +170,11 @@ async function main() {
   process.exit(result.status ?? 1);
 }
 
-main().catch((error) => {
-  console.error(error.message);
-  process.exit(1);
-});
+module.exports = { buildHostProgram };
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+  });
+}
