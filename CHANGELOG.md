@@ -7,6 +7,7 @@
 - Keep the editor of an instance without a view
 - Bring a restored state to an editor that stays
 - Let a DAW that takes no events hold nothing up
+- Say what is not run on Windows yet
 
 ## 1.2.0 - 2026-12-30
 

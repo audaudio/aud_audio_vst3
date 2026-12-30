@@ -72,7 +72,9 @@ found in the LICENSE file in the root of this package.
 ## Open Points
 
 - The Windows half ran on an imitation of the Windows calls on a Mac, with the same
-  checks. It is not compiled for Windows
+  checks. It is not compiled for Windows. Its file is largely new, also for an editor that
+  ends with its view: a plugin for Windows should wait for `host.js --stays` and `--ports`
+  on a PC
 - The way back, from the editor into the plugin, still passes the UI thread
 - Settings or names the editor sent while the DAW restores a state arrive behind it and
   count until the editor sends new ones. The window is as long as the load of the state

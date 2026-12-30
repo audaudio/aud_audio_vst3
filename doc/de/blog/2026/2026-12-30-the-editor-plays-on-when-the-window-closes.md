@@ -75,7 +75,9 @@ found in the LICENSE file in the root of this package.
 ## Offene Punkte
 
 - Die Windows-Hälfte lief mit denselben Prüfungen auf einer Nachbildung der
-  Windows-Aufrufe auf einem Mac. Für Windows kompiliert ist sie nicht
+  Windows-Aufrufe auf einem Mac. Für Windows kompiliert ist sie nicht. Ihre Datei ist
+  weitgehend neu, auch für einen Editor, der mit seiner Ansicht endet: Ein Plugin für
+  Windows sollte auf `host.js --stays` und `--ports` auf einem PC warten
 - Der Weg zurück, vom Editor in das Plugin, geht noch über den UI-Thread
 - Einstellungen oder Namen, die der Editor schickt, während die DAW einen Zustand
   zurückholt, kommen dahinter an und gelten, bis der Editor neue schickt. Das Fenster
