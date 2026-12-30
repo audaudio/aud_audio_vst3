@@ -17,6 +17,8 @@
 //   frame and nowhere else, and the audio stays silent
 // - remote: what arrives at the second input reaches the editor with its
 //   frame, a note at "MIDI In" does not; the way there and back is measured
+// - portMerge: a tone two sources play at one output is one note there, from
+//   the first note on to the last note off, each at its frame
 // - portRoom: 100 timed controllers at each output and none refused; what is
 //   beyond the room is counted, and the editor hears the count
 // - portHeld: an editor that goes ends the notes it holds at its outputs

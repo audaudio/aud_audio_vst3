@@ -151,6 +151,9 @@ Future<void> main() async {
   Ansicht weiterlebt, mit seinem Prozess oder der Instanz. `AudShellTransport` nennt ihm Tempo, Beat und
   Sample-Position, solange seine Ansicht offen ist; `AudShellMidi` nimmt eine
   solche Position (`at`) und geht mit `hostOnly` nur an die DAW.
+- Spielen mehrere Quellen eines Editors einen weiteren MIDI-Ausgang
+  (`AudShellMidi.port`), nennt `AudShellMidi.source` sie (`mergesSources` der
+  Begrüßung): Ein Ton, den zwei von ihnen spielen, ist dann auf der Spur eine Note.
 
 ## Grenzen
 

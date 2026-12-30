@@ -1081,20 +1081,23 @@ void Plugin::editorGraph(const void* owner, const aud::Json& message) {
 // .............................................................................
 bool Plugin::editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
                         std::optional<int64_t> at, bool hostOnly,
-                        uint32_t port) {
+                        uint32_t port, std::optional<uint32_t> source) {
   // Nobody would end the notes of another one.
   if (owner != editorOwner_) return true;
   return engine_ != nullptr &&
          editorMidi_.play(bytes, at, hostOnly, engine_->samplePosition(),
-                          sampleRate_, port);
+                          sampleRate_, port, source);
 }
 
 // .............................................................................
 bool Plugin::editorMessage(const void* owner, const aud::Json& message) {
   const aud::Json* type = message.find("type");
-  if (type == nullptr || !type->isString() || type->string != "portNames") {
-    return false;
+  if (type == nullptr || !type->isString()) return false;
+  if (type->string == "portRetrigger") {
+    if (owner == editorOwner_) editorPortRetrigger(message);
+    return true;
   }
+  if (type->string != "portNames") return false;
   if (owner != editorOwner_) return true;
   const aud::Json* names = message.find("names");
   if (names == nullptr || !names->isArray()) {
@@ -1123,8 +1126,27 @@ bool Plugin::editorMessage(const void* owner, const aud::Json& message) {
   return true;
 }
 
+// The channels on which a note on of a tone that sounds strikes it again at a
+// further output, for what its sources play.
+void Plugin::editorPortRetrigger(const aud::Json& message) {
+  const auto number = [&message](const char* key, int64_t most) {
+    const aud::Json* value = message.find(key);
+    const bool isTaken = value != nullptr && value->isInteger() &&
+                         value->integer() >= 0 && value->integer() <= most;
+    return isTaken ? std::optional<int64_t>(value->integer()) : std::nullopt;
+  };
+  const std::optional<int64_t> port = number("port", editorMidi_.outputs());
+  const std::optional<int64_t> channels = number("channels", 0xFFFF);
+  if (!port || !channels ||
+      !editorMidi_.setRetrigger(static_cast<uint32_t>(*port),
+                                static_cast<uint16_t>(*channels))) {
+    logError("The editor set how an output strikes again, which was refused");
+  }
+}
+
 void Plugin::describe(aud::Json* welcome) const {
   welcome->set("midiPorts", aud::Json::ofNumber(settings_.midiPorts));
+  welcome->set("mergesSources", aud::Json::ofBool(true));
   welcome->set("hasRemoteInput", aud::Json::ofBool(!settings_.remoteInput.empty()));
 }
 

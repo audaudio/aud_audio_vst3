@@ -1157,12 +1157,18 @@ void EditorHost::handle(const aud::Json& json, uint64_t connection) {
     const std::optional<int64_t> port =
         integerIn(json, "port", 1, std::numeric_limits<uint32_t>::max());
     if (json.find("port") != nullptr && !port) return;
+    // Who plays that output; what is no number plays nowhere either.
+    const std::optional<int64_t> source =
+        integerIn(json, "source", 0, std::numeric_limits<uint32_t>::max());
+    if (json.find("source") != nullptr && !source) return;
     if (!plugin->editorMidi(
             this, midi,
             integerIn(json, "at", std::numeric_limits<int64_t>::min(),
                       std::numeric_limits<int64_t>::max()),
             hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean,
-            static_cast<uint32_t>(port.value_or(0)))) {
+            static_cast<uint32_t>(port.value_or(0)),
+            source ? std::optional<uint32_t>(static_cast<uint32_t>(*source))
+                   : std::nullopt)) {
       logError("The editor's MIDI overflowed");
     }
     return;

@@ -140,7 +140,9 @@ Future<void> main() async {
 - From version 5, with `midiPorts` in `plugin.json`, the plugin has further
   event outputs behind "MIDI Out", from the start: `AudShellPortNames` names
   them, the DAW hears of a change once (`kIoTitlesChanged`), the state keeps the
-  names, and `AudShellMidi.port` plays at one of them. With `remoteInput` a
+  names, and `AudShellMidi.port` plays at one of them, for several players with
+  `AudShellMidi.source` (`mergesSources` of the welcome), so that a tone two of them
+  play is one note on the track. With `remoteInput` a
   second event input, auxiliary, and a second set of hidden controller
   parameters for it: its notes and controllers reach the editor as
   `AudShellRemoteMidi`, never the graph. `AudShellMidiStatus` tells what was
@@ -230,8 +232,8 @@ Future<void> main() async {
 - `host.js --ports` (Windows) runs the checks of `test/host/aud_vst3_port_checks.cpp`
   on the plugin of `test/host/ports`, 64 outputs and a second input, whose
   editor `test/host/port_editor.dart` names the outputs, plays at them and
-  answers the second input: names, events at their output and frame, the room,
-  the counts, held notes, the state and the way of the second input.
+  answers the second input: names, events at their output and frame, one tone from
+  two sources at one output, the room, the counts, held notes, the state and the way of the second input.
 - `trial.js` builds the test instrument of `test/trial` with many outputs and
   inputs, and the bus check host; `--check` runs it, `--install` installs it
   for a look in a DAW (`test/trial/README.md`).

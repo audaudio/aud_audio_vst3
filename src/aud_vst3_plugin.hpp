@@ -252,20 +252,22 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // messages play with the next block, or at the sample position `at` of the
   // graph, and leave through the event output, so that a MIDI track records
   // them; with `hostOnly` they only leave, with a `port` from 1 on they only
-  // leave at that further output. False when some were refused. Passed over
-  // when `owner` is not the one that is connected.
+  // leave at that further output, where a `source` plays by its rules
+  // (EditorMidi). False when some were refused. Passed over when `owner` is not
+  // the one that is connected.
   bool editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
-                  std::optional<int64_t> at, bool hostOnly, uint32_t port = 0);
+                  std::optional<int64_t> at, bool hostOnly, uint32_t port = 0,
+                  std::optional<uint32_t> source = std::nullopt);
 
   // ...........................................................................
   // [UI thread] A message of the editor of `owner` that both platforms handle
-  // alike: `portNames`. True when it took the message, whatever it did with
+  // alike: `portNames` and `portRetrigger`. True when it took the message, whatever it did with
   // it; a message of another editor than the connected one does nothing.
   bool editorMessage(const void* owner, const aud::Json& message);
 
   // ...........................................................................
   // [UI thread] What the welcome says of the instance beyond its parameters:
-  // `midiPorts` and `hasRemoteInput`.
+  // `midiPorts`, `mergesSources` and `hasRemoteInput`.
   void describe(aud::Json* welcome) const;
 
   // ...........................................................................
@@ -366,6 +368,8 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 
   // [UI thread] Gives the event outputs the names of ports_.
   void applyPortNames();
+  // [UI thread] The part of editorMessage() for `portRetrigger`.
+  void editorPortRetrigger(const aud::Json& message);
 
   // [UI thread] Tells the DAW that the names of the buses changed and that
   // the project did.
