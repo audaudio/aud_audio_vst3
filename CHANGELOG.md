@@ -8,6 +8,7 @@
 - Bring a restored state to an editor that stays
 - Let a DAW that takes no events hold nothing up
 - Say what is not run on Windows yet
+- Resolve the current core
 
 ## 1.2.1 - 2026-12-30
 
