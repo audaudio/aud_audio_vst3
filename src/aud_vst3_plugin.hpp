@@ -17,6 +17,11 @@
 //   pressure and pitch bend reach the graph's event input at their sample
 //   offsets (aud_vst3_midi.hpp); the DAW's transport drives the graph's
 //   (aud_plugin_transport.hpp of aud_audio_plugin).
+// - A plugin whose settings ask for them has further event outputs behind "MIDI
+//   Out", which its editor names and plays one by one, and a second event input
+//   whose notes and controllers reach the editor and not the graph. The DAW has
+//   to process it all the time then, also while it is silent: its tail is
+//   infinite. So is that of an instance whose editor stays without a view.
 // - The state is the preset, the parameter values, the control values and
 //   the settings of the editor as JSON - no path, and a document only once an
 //   editor changed the graph.
@@ -40,8 +45,6 @@
 
 #include "aud_spsc_queue.hpp"
 
-#include "aud_plugin_ports.hpp"
-
 #include "aud_vst3_config.hpp"
 #include "aud_vst3_shared.hpp"
 #include "aud_vst3_param.hpp"
@@ -53,7 +56,7 @@ namespace aud_vst3 {
 uint32_t presetParamId();
 
 // #############################################################################
-// What a view learns from the plugin, on the DAW's UI thread.
+// What an editor learns from the plugin, on the DAW's UI thread.
 class PluginObserver {
  public:
   // ...........................................................................
@@ -62,16 +65,21 @@ class PluginObserver {
 
   // ...........................................................................
   // A parameter the DAW sees changed through the DAW, a preset or another
-  // view.
+  // editor.
   virtual void paramChanged(uint32_t id, double normalized) = 0;
 
   // ...........................................................................
   // The preset at `index` plays now.
   virtual void presetChanged(uint32_t index) = 0;
+
+  // ...........................................................................
+  // The DAW restored a state: the settings of the editor, the names of the outputs
+  // and the graph are those of the project now.
+  virtual void stateRestored() = 0;
 };
 
 // #############################################################################
-// What the editor keeps per plugin instance across its views.
+// What the editor keeps per plugin instance across its views, or without any.
 class EditorState {
  public:
   // ...........................................................................
@@ -194,11 +202,11 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   void removeObserver(PluginObserver* observer);
 
   // ...........................................................................
-  // [UI thread] Begins a gesture of `owner` on parameter `id`. The plugin
+  // [UI thread] Begins a gesture of `owner`, a view, on parameter `id`. The plugin
   // keeps the open gestures per owner, so that endEdits() closes what a
   // closed view or a crashed editor left open: the DAW must see an endEdit
   // for every beginEdit.
-  void editBegin(uint32_t id, const PluginObserver* owner);
+  void editBegin(uint32_t id, const void* owner);
 
   // ...........................................................................
   // [UI thread] Changes parameter `id` in the controller, in the DAW and in
@@ -207,11 +215,11 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 
   // ...........................................................................
   // [UI thread] Ends the gesture of `owner` on parameter `id`.
-  void editEnd(uint32_t id, const PluginObserver* owner);
+  void editEnd(uint32_t id, const void* owner);
 
   // ...........................................................................
   // [UI thread] Ends every gesture `owner` left open.
-  void endEdits(const PluginObserver* owner);
+  void endEdits(const void* owner);
 
   // ...........................................................................
   // [UI thread] The editor chose the preset at `index`: it plays, the DAW
@@ -225,12 +233,15 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 
   // ...........................................................................
   // [UI thread] The editor of `owner`, of the protocol version `version`, shows a
-  // view of the instance: from now on it hears the transport and may use the
-  // graph. `send` is called on the UI thread until disconnectEditor(), or until
-  // the editor of another owner takes its place: an instance has one editor at
-  // a time, the one that connected last. An editor that is connected already
-  // keeps its session.
-  void connectEditor(const void* owner, int64_t version, EditorSender send);
+  // view of the instance or stays without one: from now on it hears the
+  // transport and may use the graph. `send` is called on the UI thread until
+  // disconnectEditor(), or until the editor of another owner takes its place: an
+  // instance has one editor at a time, the one that connected last. An editor
+  // that is connected already keeps its session. `sendAtOnce` is called on the
+  // control thread of the engine for what may not wait for the UI thread of the
+  // DAW, which draws and loads: the MIDI of the second input.
+  void connectEditor(const void* owner, int64_t version, EditorSender send,
+                     EditorSender sendAtOnce);
 
   // ...........................................................................
   // [UI thread] The view closed while the editor lives on.
@@ -243,34 +254,21 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   void disconnectEditor(const void* owner);
 
   // ...........................................................................
-  // [UI thread] A message `graph` of the editor of `owner`; passed over when it
-  // is not the one that is connected.
-  void editorGraph(const void* owner, const aud::Json& message);
-
-  // ...........................................................................
-  // [UI thread] MIDI 1.0 `bytes` the editor played: their channel voice
-  // messages play with the next block, or at the sample position `at` of the
-  // graph, and leave through the event output, so that a MIDI track records
-  // them; with `hostOnly` they only leave, with a `port` from 1 on they only
-  // leave at that further output. False when some were refused. Passed over
-  // when `owner` is not the one that is connected.
-  bool editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
-                  std::optional<int64_t> at, bool hostOnly, uint32_t port = 0);
-
-  // ...........................................................................
-  // [UI thread] A message of the editor of `owner` that both platforms handle
-  // alike: `portNames`. True when it took the message, whatever it did with
-  // it; a message of another editor than the connected one does nothing.
+  // [UI thread] A message of the editor of `owner` that needs no view and that
+  // both platforms handle alike: `graph`, `midi`, `portNames` or `settings`.
+  // True when it took the message, whatever it did with it. A message of another
+  // editor than the connected one does nothing, but for the settings, which count
+  // for the next editor as well.
   bool editorMessage(const void* owner, const aud::Json& message);
 
   // ...........................................................................
   // [UI thread] What the welcome says of the instance beyond its parameters:
-  // `midiPorts` and `hasRemoteInput`.
+  // `midiPorts`, `hasRemoteInput` and `editorStays`.
   void describe(aud::Json* welcome) const;
 
   // ...........................................................................
   // The names of the MIDI outputs behind the first one.
-  const aud_plugin::Ports& ports() const { return *ports_; }
+  const Ports& ports() const { return *ports_; }
 
   // ###########################################################################
   // FUnknown
@@ -299,8 +297,15 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // [UI thread] Reads latency and tail; tells the DAW when the first changed.
   void refreshLatency();
 
+  // Starts the editor of an instance that plays with it, behind the call.
+  void keepEditorLater();
+  // [UI thread] The parts of editorMessage().
+  void editorMidi(const aud::Json& message);
+  void editorPortNames(const aud::Json& message);
+
   void addParameters();
   void addMidiParameters();
+  bool hasMidiParam(uint32_t bus, uint32_t channel, uint32_t controller) const;
   void presetApplied(Engine& engine, uint32_t index);
   int32_t presetOf(double normalized) const;
   // [realtime] The parts of process().
@@ -314,7 +319,7 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
                      uint32_t frames) AUD_VST3_NONBLOCKING;
   void takeEditorMidi(Steinberg::Vst::ProcessData& data, Engine& engine,
                       uint32_t frames) AUD_VST3_NONBLOCKING;
-  static void sendToDaw(Steinberg::Vst::IEventList& out,
+  static bool sendToDaw(Steinberg::Vst::IEventList& out,
                         const EditorMidiMessage& message,
                         uint32_t offset) AUD_VST3_NONBLOCKING;
   const float* const* takeInput(Steinberg::Vst::ProcessData& data,
@@ -337,7 +342,8 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   std::vector<ParamMapping> mappings_;
   // The ids of the controls' parameters, in the order of the settings.
   std::vector<uint32_t> controlIds_;
-  // Whether the hidden MIDI parameters are there (no id collided).
+  // Whether the hidden MIDI parameters are there (no id collided), for every
+  // event input one behind the other.
   std::vector<bool> midiParams_;
   // The preset that plays, and the controls' last values, NaN for one that
   // never moved (realtime thread writes, getState reads).
@@ -351,18 +357,19 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   std::unique_ptr<std::atomic<float>[]> controlValues_;
   AudSpscQueue<ControlChange> controlChanges_{64};
   EditorMidi editorMidi_;
+  int64_t midiLoggedNs_ = 0;  // UI thread
   // The connected editor, and whether its messages may still arrive; a new
   // flag per session (UI thread).
   std::unique_ptr<GraphSession> session_;
   const void* editorOwner_ = nullptr;
   std::shared_ptr<bool> sessionAlive_;
-  // The views and their open gestures (UI thread).
+  // The editors, and the open gestures of the views (UI thread).
   std::vector<PluginObserver*> observers_;
-  std::map<const PluginObserver*, std::set<uint32_t>> openEdits_;
+  std::map<const void*, std::set<uint32_t>> openEdits_;
   std::shared_ptr<EditorState> editorState_;
   // The names of the MIDI outputs behind "MIDI Out", from the editor or the
   // state.
-  std::unique_ptr<aud_plugin::Ports> ports_ = std::make_unique<aud_plugin::Ports>();
+  std::unique_ptr<Ports> ports_ = std::make_unique<Ports>();
 
   // [UI thread] Gives the event outputs the names of ports_.
   void applyPortNames();
@@ -371,6 +378,10 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // the project did.
   void announcePortNames();
   std::string editorSettings_;  // UI thread
+  // Whether the DAW set the instance active, and whether its state holds a graph
+  // an editor made.
+  std::atomic<bool> isActive_{false};
+  std::atomic<bool> hasEditedState_{false};
   // Whether the views and the UI thread's blocks may still touch the
   // plugin; terminate clears it on the UI thread.
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -399,6 +410,12 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 // Creates the editor's view of `plugin` (aud_vst3_editor.mm on macOS,
 // aud_vst3_editor_win.cpp on Windows); null when there is none.
 Steinberg::IPlugView* createEditorView(Plugin* plugin);
+
+// #############################################################################
+// [UI thread] Starts the editor of `plugin` without a view, when its settings say
+// that it stays (Settings::keepsEditor) and it does not run yet; it ends with the
+// EditorState of the plugin. One per platform, as createEditorView().
+void keepEditor(Plugin* plugin);
 
 }  // namespace aud_vst3
 

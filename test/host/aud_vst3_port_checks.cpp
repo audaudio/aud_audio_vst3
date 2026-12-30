@@ -633,7 +633,7 @@ void checkPortHeld(const Rig& rig, IPtr<IPlugView>& view) {
   const int64_t held = rig.player.position();
   rig.platform.detach(view);
   view = nullptr;
-  playUntil(rig, held + 48000);
+  playUntil(rig, held + 48000 + rig.platform.warmMs * static_cast<int64_t>(kSampleRate) / 1000);
   const std::vector<Left> left = rig.player.left();
   const auto ended = std::count_if(left.begin(), left.end(), [&](const Left& l) {
     return l.frame >= held && isNote(l.event, false, 70) &&
