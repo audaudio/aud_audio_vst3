@@ -166,8 +166,8 @@ Future<void> main() async {
   `AudShellClient.connect` there.
 - Without `editor` in `plugin.json` the plugin shows the DAW's generic
   view
-- The test host (`host.js`), the RealtimeSanitizer and `--editor` are
-  macOS only
+- The test host (`host.js`) except for `--ports`, the RealtimeSanitizer and
+  `--editor` are macOS only
 
 ## Documentation
 
@@ -227,11 +227,13 @@ Future<void> main() async {
   the graph while blocks of 128 frames render in realtime: no late block, notes
   at their frames, the same sound from the saved state, the input. `host.js`
   also plays a state of version 1.0.0 (`test/host/fixtures`).
-- `host.js --ports` (Windows) runs the checks of `test/host/aud_vst3_port_checks.cpp`
+- `host.js --ports` runs the checks of `test/host/aud_vst3_port_checks.cpp`
   on the plugin of `test/host/ports`, 64 outputs and a second input, whose
   editor `test/host/port_editor.dart` names the outputs, plays at them and
   answers the second input: names, events at their output and frame, the room,
-  the counts, held notes, the state and the way of the second input.
+  the counts, held notes, the state and the way of the second input. On a Mac
+  `--block n` takes the frames of a block, and `--busy` keeps the UI thread at
+  work.
 - `trial.js` builds the test instrument of `test/trial` with many outputs and
   inputs, and the bus check host; `--check` runs it, `--install` installs it
   for a look in a DAW (`test/trial/README.md`).
@@ -267,7 +269,7 @@ Future<void> main() async {
 ## Status
 
 Before 1.0 - the API may change between minor versions. The shell
-protocol is at version 3.
+protocol is at version 5.
 
 ## Contributing
 
@@ -306,8 +308,9 @@ On Windows the scripts take clang++, lld-link and llvm-readobj from the LLVM
 of Visual Studio (component "C++ Clang compiler for Windows");
 `build-plugin.js --install` copies the bundle into
 `%LOCALAPPDATA%\Programs\Common\VST3`, which REAPER and Cubase scan.
-`build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js` and
-`vendor-vst3sdk.js` run there.
+`build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
+`trial.js`, `vendor-vst3sdk.js` and, of the test host, `host.js --ports` run
+there.
 
 ## License
 

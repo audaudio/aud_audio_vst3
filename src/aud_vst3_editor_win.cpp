@@ -607,14 +607,12 @@ class EditorView : public CPluginView,
       const std::optional<int64_t> port =
           integerIn(json, "port", 1, std::numeric_limits<uint32_t>::max());
       if (json.find("port") != nullptr && !port) return;
-      if (!plugin_->editorMidi(
-              this, midi,
-              integerIn(json, "at", std::numeric_limits<int64_t>::min(),
-                        std::numeric_limits<int64_t>::max()),
-              hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean,
-              static_cast<uint32_t>(port.value_or(0)))) {
-        logError("The editor's MIDI overflowed");
-      }
+      plugin_->editorMidi(
+          this, midi,
+          integerIn(json, "at", std::numeric_limits<int64_t>::min(),
+                    std::numeric_limits<int64_t>::max()),
+          hostOnly != nullptr && hostOnly->isBool() && hostOnly->boolean,
+          static_cast<uint32_t>(port.value_or(0)));
       // A test that sets AUD_VST3_LOG gets every message the editor played.
       if (!logFile().empty()) {
         std::string text = "Instance " + std::to_string(plugin_->instance()) + " MIDI";

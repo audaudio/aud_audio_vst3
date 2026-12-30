@@ -1054,7 +1054,8 @@ void Plugin::connectEditor(const void* owner, int64_t version,
           });
         });
     // What its MIDI lost, for an editor that knows the message.
-    if (version >= kPortsProtocolVersion) session_->watchMidi(&editorMidi_);
+    sessionCountsMidi_ = version >= kPortsProtocolVersion;
+    if (sessionCountsMidi_) session_->watchMidi(&editorMidi_);
   }
   session_->setHearsTransport(true);
 }
@@ -1070,6 +1071,7 @@ void Plugin::disconnectEditor(const void* owner) {
   editorOwner_ = nullptr;
   if (sessionAlive_ != nullptr) *sessionAlive_ = false;
   session_.reset();
+  sessionCountsMidi_ = false;
   editorMidi_.release();
 }
 
@@ -1079,14 +1081,21 @@ void Plugin::editorGraph(const void* owner, const aud::Json& message) {
 }
 
 // .............................................................................
-bool Plugin::editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
+void Plugin::editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
                         std::optional<int64_t> at, bool hostOnly,
                         uint32_t port) {
   // Nobody would end the notes of another one.
-  if (owner != editorOwner_) return true;
-  return engine_ != nullptr &&
-         editorMidi_.play(bytes, at, hostOnly, engine_->samplePosition(),
-                          sampleRate_, port);
+  if (owner != editorOwner_ || engine_ == nullptr) return;
+  if (editorMidi_.play(bytes, at, hostOnly, engine_->samplePosition(),
+                       sampleRate_, port) ||
+      sessionCountsMidi_) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (now - refusedLogged_ < std::chrono::seconds(1)) return;
+  refusedLogged_ = now;
+  logError("The editor's MIDI overflowed, " +
+           std::to_string(editorMidi_.refused()) + " refused since the start");
 }
 
 // .............................................................................

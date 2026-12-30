@@ -18,7 +18,8 @@
 // - remote: what arrives at the second input reaches the editor with its
 //   frame, a note at "MIDI In" does not; the way there and back is measured
 // - portRoom: 100 timed controllers at each output and none refused; what is
-//   beyond the room is counted, and the editor hears the count
+//   beyond the room is counted, the editor hears the count, and the log is not
+//   flooded
 // - portHeld: an editor that goes ends the notes it holds at its outputs
 // - portState: a state keeps the names for an instance without an editor
 
@@ -41,6 +42,10 @@ struct PortPlatform {
   std::function<bool(Steinberg::IPlugView* view)> attach;
   // Takes `view` out of its window again.
   std::function<void(Steinberg::IPlugView* view)> detach;
+  // How long an editor lives on without a view.
+  int editorStaysMs = 0;
+  // The frames of a block.
+  int blockFrames = 512;
 };
 
 // #############################################################################

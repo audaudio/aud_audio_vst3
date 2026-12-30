@@ -39,11 +39,16 @@
 // whole s seconds the notes the plugin sends come back as tones at its input,
 // `kLoopFrames` later, so that an editor can record them.
 //
+// With --ports <log> it runs the checks of the MIDI outputs and the second
+// input alone (aud_vst3_port_checks.cpp), on the plugin of test/host/ports, at
+// blocks of --block n frames; --busy keeps the UI thread at work meanwhile.
+//
 //   aud_vst3_host <bundle.vst3> [--wav <dir>] [--presets n]
 //     [--realtime-seconds s] [--editor s [--snapshot <png>] [--click x,y]
 //     [--clicks n] [--click-pause s] [--cover] [--hold-surfaces
 //     [--hold-seconds s]] [--resize-steps n] [--kill-editor] [--reframe]
 //     [--occlude] [--loopback]]
+//   aud_vst3_host <bundle.vst3> --ports <log> [--block n] [--busy]
 
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
@@ -81,6 +86,8 @@
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/module.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
+
+#include "aud_vst3_port_checks.hpp"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -664,7 +671,7 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
 
   const std::string welcome = editorLine(log, "welcome");
   report("graphEditor",
-         numberIn(welcome, "version") == 4 && !editorLine(log, "done").empty() &&
+         numberIn(welcome, "version") == 5 && !editorLine(log, "done").empty() &&
              editorLine(log, "error").empty() && editorLine(log, "failed").empty(),
          "\"failed\":\"" + std::string(editorLine(log, "failed").empty() ? "" : "see log") + "\"");
   report("graphAdopted", numberIn(editorLine(log, "adopted"), "ms") > 0 && late == 0,
@@ -1266,6 +1273,43 @@ void checkEditor(Instance& instance, double seconds, const std::string& snapshot
   [window close];
 }
 
+// The checks of the MIDI outputs and the second input on the plugin `bundle`,
+// whose editor prints into `log`, at `frames` per block; `busy` keeps the UI
+// thread at work most of the time, as a DAW may. The number of failures.
+int checkPorts(const std::string& bundle, const std::string& log, int frames, bool busy) {
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp finishLaunching];
+  // A window of a DAW, which nobody sees here.
+  NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1024, 640)
+                                                 styleMask:NSWindowStyleMaskTitled
+                                                   backing:NSBackingStoreBuffered
+                                                     defer:NO];
+  window.releasedWhenClosed = NO;
+  aud_vst3_test::PortPlatform platform;
+  platform.pump = [busy](int ms) {
+    const double end = nowSeconds() + ms / 1000.0;
+    do {
+      if (busy) std::this_thread::sleep_for(std::chrono::milliseconds(8));
+      const double wait = busy ? 0.002 : std::max(0.0, end - nowSeconds());
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:wait]];
+    } while (nowSeconds() < end);
+  };
+  // The process of the editors ends that long after the last view (kWarmSeconds).
+  platform.editorStaysMs = 10000;
+  platform.blockFrames = frames;
+  platform.attach = [window](IPlugView* view) {
+    return view->isPlatformTypeSupported(kPlatformTypeNSView) == kResultTrue &&
+           view->attached((__bridge void*)window.contentView, kPlatformTypeNSView) ==
+               kResultTrue;
+  };
+  platform.detach = [](IPlugView* view) { view->removed(); };
+  const int failed = aud_vst3_test::runPortChecks(bundle, log, platform);
+  [window close];
+  std::printf(failed == 0 ? "passed\n" : "%d failed\n", failed);
+  return failed;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1275,10 +1319,22 @@ int main(int argc, char** argv) {
                          "[--snapshot <png>] [--click x,y] [--clicks n] "
                          "[--click-pause s] [--cover] [--hold-surfaces "
                          "[--hold-seconds s]] [--resize-steps n] [--kill-editor] "
-                         "[--reframe] [--occlude]]\n");
+                         "[--reframe] [--occlude]]\n"
+                         "       aud_vst3_host <bundle.vst3> --ports <log> [--block n] "
+                         "[--busy]\n");
     return 2;
   }
   const std::string bundle = argv[1];
+  if (argc >= 4 && std::string(argv[2]) == "--ports") {
+    int frames = kBlock;
+    bool busy = false;
+    for (int i = 4; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if (arg == "--block" && i + 1 < argc) frames = std::max(32, std::atoi(argv[++i]));
+      else if (arg == "--busy") busy = true;
+    }
+    return checkPorts(bundle, argv[3], frames, busy) == 0 ? 0 : 1;
+  }
   std::string wavDir;
   int32 maxPresets = 1 << 30;
   double realtimeSeconds = 5;

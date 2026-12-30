@@ -151,6 +151,15 @@ Future<void> main() async {
   Ansicht weiterlebt, mit seinem Prozess oder der Instanz. `AudShellTransport` nennt ihm Tempo, Beat und
   Sample-Position, solange seine Ansicht offen ist; `AudShellMidi` nimmt eine
   solche Position (`at`) und geht mit `hostOnly` nur an die DAW.
+- Ab Version 5 hat das Plugin mit `midiPorts` in `plugin.json` von Anfang an
+  weitere Event-Ausgänge hinter "MIDI Out": `AudShellPortNames` benennt sie, die
+  DAW erfährt eine Änderung einmal (`kIoTitlesChanged`), der Zustand behält die
+  Namen, und `AudShellMidi.port` spielt an einem von ihnen. Mit `remoteInput`
+  kommt ein zweiter Event-Eingang als Hilfsbus dazu und ein zweiter Satz
+  versteckter Controller-Parameter für ihn: Seine Noten und Controller erreichen
+  den Editor als `AudShellRemoteMidi`, nie den Graphen. `AudShellMidiStatus`
+  nennt, was abgelehnt wurde, zu spät kam oder verloren ging. Eine solche Instanz
+  meldet einen Ausklang ohne Ende.
 
 ## Grenzen
 
@@ -162,8 +171,8 @@ Future<void> main() async {
   mit `AudShellClient.connect`.
 - Ohne `editor` in `plugin.json` zeigt das Plugin die generische View der
   DAW
-- Den Test-Host (`host.js`), den RealtimeSanitizer und `--editor` gibt es
-  nur unter macOS
+- Den Test-Host (`host.js`) bis auf `--ports`, den RealtimeSanitizer und
+  `--editor` gibt es nur unter macOS
 
 ## Dokumentation
 
@@ -257,11 +266,22 @@ Future<void> main() async {
   bis die DAW ihn einschaltet; die meisten DAWs zeigen ihn als Sidechain.
 - `host.js --graph` prüft beides mit einem Editor, der den Graphen ändert, während
   Blöcke von 128 Frames in Echtzeit laufen.
+- `host.js --ports` startet die Prüfungen aus
+  `test/host/aud_vst3_port_checks.cpp` auf dem Plugin von `test/host/ports`, 64
+  Ausgänge und ein zweiter Eingang, dessen Editor `test/host/port_editor.dart` die
+  Ausgänge benennt, an ihnen spielt und dem zweiten Eingang antwortet: Namen,
+  Ereignisse an ihrem Ausgang und Frame, der Platz, die Zähler, gehaltene Noten,
+  der Zustand und der Weg des zweiten Eingangs. Auf einem Mac nimmt `--block n`
+  die Frames eines Blocks, und `--busy` hält den UI-Thread beschäftigt.
+- `trial.js` baut das Testinstrument aus `test/trial` mit vielen Ausgängen und
+  Eingängen und den Host, der seine Busse prüft; `--check` startet ihn,
+  `--install` installiert das Instrument für einen Blick in einer DAW
+  (`test/trial/README.md`).
 
 ## Status
 
 Vor 1.0 - die API kann sich zwischen Minor-Versionen ändern. Das
-Shell-Protokoll steht bei Version 3.
+Shell-Protokoll steht bei Version 5.
 
 ## Mitwirken
 
@@ -302,8 +322,9 @@ Unter Windows nehmen die Skripte clang++, lld-link und llvm-readobj aus dem
 LLVM von Visual Studio (Komponente „C++-Clang-Compiler für Windows");
 `build-plugin.js --install` kopiert das Bundle nach
 `%LOCALAPPDATA%\Programs\Common\VST3`, das REAPER und Cubase durchsuchen.
-`build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js` und
-`vendor-vst3sdk.js` laufen dort.
+`build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
+`trial.js`, `vendor-vst3sdk.js` und vom Test-Host `host.js --ports` laufen
+dort.
 
 ## Lizenz
 

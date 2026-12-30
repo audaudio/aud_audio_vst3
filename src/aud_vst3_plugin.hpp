@@ -26,6 +26,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -252,9 +253,10 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // messages play with the next block, or at the sample position `at` of the
   // graph, and leave through the event output, so that a MIDI track records
   // them; with `hostOnly` they only leave, with a `port` from 1 on they only
-  // leave at that further output. False when some were refused. Passed over
-  // when `owner` is not the one that is connected.
-  bool editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
+  // leave at that further output. What is refused is counted, and the log says
+  // so once a second at most. Passed over when `owner` is not the one that is
+  // connected.
+  void editorMidi(const void* owner, const std::vector<uint8_t>& bytes,
                   std::optional<int64_t> at, bool hostOnly, uint32_t port = 0);
 
   // ...........................................................................
@@ -371,6 +373,10 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // the project did.
   void announcePortNames();
   std::string editorSettings_;  // UI thread
+  // UI thread: whether the session logs what the editor's MIDI lost, and when
+  // the log heard of it for an editor whose session does not.
+  bool sessionCountsMidi_ = false;
+  std::chrono::steady_clock::time_point refusedLogged_;
   // Whether the views and the UI thread's blocks may still touch the
   // plugin; terminate clears it on the UI thread.
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
