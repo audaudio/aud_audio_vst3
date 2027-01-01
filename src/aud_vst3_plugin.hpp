@@ -22,6 +22,9 @@
 //   whose notes and controllers reach the editor and not the graph. The DAW has
 //   to process it all the time then, also while it is silent: its tail is
 //   infinite. So is that of an instance whose editor stays without a view.
+// - Its audio inputs, up to sixteen auxiliary stereo buses, are the input buses of
+//   the graph. They are off until the DAW switches them on; one that is off is
+//   silence, whatever the DAW brings there. The editor hears which are on.
 // - The state is the preset, the parameter values, the control values and
 //   the settings of the editor as JSON - no path, and a document only once an
 //   editor changed the graph.
@@ -114,6 +117,10 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   // ###########################################################################
   // IComponent and IEditController (one object, one state)
 
+  Steinberg::tresult PLUGIN_API activateBus(Steinberg::Vst::MediaType type,
+                                            Steinberg::Vst::BusDirection dir,
+                                            Steinberg::int32 index,
+                                            Steinberg::TBool state) SMTG_OVERRIDE;
   Steinberg::tresult PLUGIN_API setActive(Steinberg::TBool state) SMTG_OVERRIDE;
   Steinberg::tresult PLUGIN_API setState(Steinberg::IBStream* state) SMTG_OVERRIDE;
   Steinberg::tresult PLUGIN_API getState(Steinberg::IBStream* state) SMTG_OVERRIDE;
@@ -263,7 +270,8 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 
   // ...........................................................................
   // [UI thread] What the welcome says of the instance beyond its parameters:
-  // `midiPorts`, `mergesSources`, `hasRemoteInput` and `editorStays`.
+  // `midiPorts`, `mergesSources`, `hasRemoteInput`, `editorStays`, `audioInputs`
+  // and `audioInputsOn`.
   void describe(aud::Json* welcome) const;
 
   // ...........................................................................
@@ -303,6 +311,7 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   void editorMidi(const aud::Json& message);
   void editorPortNames(const aud::Json& message);
 
+  void addAudioInputs();
   void addParameters();
   void addMidiParameters();
   bool hasMidiParam(uint32_t bus, uint32_t channel, uint32_t controller) const;
@@ -322,8 +331,8 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   static bool sendToDaw(Steinberg::Vst::IEventList& out,
                         const EditorMidiMessage& message,
                         uint32_t offset) AUD_VST3_NONBLOCKING;
-  const float* const* takeInput(Steinberg::Vst::ProcessData& data,
-                                uint32_t frames) AUD_VST3_NONBLOCKING;
+  const float* const* takeInputs(Steinberg::Vst::ProcessData& data,
+                                 uint32_t frames) AUD_VST3_NONBLOCKING;
   float** takeOutputs(Steinberg::Vst::ProcessData& data, uint32_t frames,
                       uint32_t* channels) AUD_VST3_NONBLOCKING;
   void addEvent(const AudEvent& event) AUD_VST3_NONBLOCKING;
@@ -356,6 +365,9 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   std::atomic<uint32_t> restores_{0};
   std::unique_ptr<std::atomic<float>[]> controlValues_;
   AudSpscQueue<ControlChange> controlChanges_{64};
+  // The audio inputs the DAW has switched on: input n, from 1, is bit n - 1. The DAW
+  // writes it, process() and the session of the editor read it.
+  std::atomic<uint32_t> inputsOn_{0};
   EditorMidi editorMidi_;
   int64_t midiLoggedNs_ = 0;  // UI thread
   // The connected editor, and whether its messages may still arrive; a new
@@ -400,9 +412,11 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
   double sampleRate_ = 48000;
   std::atomic<uint32_t> latency_{0};
   std::atomic<uint32_t> tail_{0};
-  // A copy of the input: a DAW may hand the same buffers for the output.
-  std::array<std::vector<float>, 2> input_;
-  std::array<const float*, 2> inputChannels_{};
+  // Copies of the audio inputs, two channels each and one input behind the other: a
+  // DAW may hand the same buffers for the output. What the engine reads of them, null
+  // for an input that is silent.
+  std::vector<std::vector<float>> inputs_;
+  std::vector<const float*> inputChannels_;
   // Where a block goes whose output is off.
   std::array<std::vector<float>, 2> unheard_;
   std::array<float*, 2> unheardChannels_{};

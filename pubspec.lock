@@ -42,24 +42,33 @@ packages:
       url: "git@github.com:audaudio/aud_audio_core.git"
     source: git
     version: "1.1.0"
+  aud_audio_file:
+    dependency: "direct dev"
+    description:
+      path: "."
+      resolved-ref: a308cb43d7f504fd4a95445722da7aa1ec1ecf6b
+      tag-pattern: "{{version}}"
+      url: "git@github.com:audaudio/aud_audio_file.git"
+    source: git
+    version: "1.2.3"
   aud_audio_graph:
     dependency: "direct main"
     description:
       path: "."
-      resolved-ref: b799e24fed5946f7852036cba94a669ecdb23f9f
+      resolved-ref: "0a640d4db60c165aed01750e485efc6b77ce5ba4"
       tag-pattern: "{{version}}"
       url: "git@github.com:audaudio/aud_audio_graph.git"
     source: git
-    version: "1.7.0"
+    version: "1.8.0"
   aud_audio_plugin:
     dependency: "direct main"
     description:
       path: "."
-      resolved-ref: "444a45ac70f05b9ab6335a9e300b54579f8a445c"
+      resolved-ref: "479024ed7d2b5ae909ab8da1ffe0682719fccce0"
       tag-pattern: "{{version}}"
       url: "git@github.com:audaudio/aud_audio_plugin.git"
     source: git
-    version: "1.8.0"
+    version: "1.9.0"
   aud_midi_standard:
     dependency: transitive
     description:

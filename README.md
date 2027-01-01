@@ -152,6 +152,10 @@ Future<void> main() async {
 - From version 6, with `"editorLifetime": "instance"` in `plugin.json`, the
   editor stays without a view: `editorStays` of the welcome says so, and it
   answers `AudShellHide` with `AudShellHidden` once it has left the window.
+- From version 7 the welcome names the audio inputs of the plugin and those the DAW has
+  switched on (`audioInputs`, `audioInputsOn`), and `AudShellAudioInputs` follows when
+  that changes, ten times a second at most. A DAW may switch all of them at once, so
+  "on" does not say that anything is routed there.
 - Every message names the plugin `instance` it belongs to;
   `AudShellMessage.fromJson` reads what `toJson` writes.
 - `AudShellCodec.encode(message)` frames a message: a 4-byte little-endian
@@ -174,7 +178,11 @@ Future<void> main() async {
 - Without `editor` in `plugin.json` the plugin shows the DAW's generic
   view
 - The test host (`host.js`), the RealtimeSanitizer and `--editor` are
-  macOS only; on Windows `host.js` runs `--ports` and `--stays` alone
+  macOS only; on Windows `host.js` runs `--ports`, `--inputs` and `--stays` alone
+- What a DAW sends to an audio input it has not switched on is not heard: a plugin
+  processes activated buses only, as the SDK says. Versions before 1.6.0 took it
+- A project saved with more audio inputs than the plugin has, e.g. by a newer version,
+  plays the graph of the plugin and keeps its own
 - A DAW hears of controllers at the second MIDI input through `IMidiMapping`;
   `IMidiMapping2` is not answered
 
@@ -210,8 +218,12 @@ Future<void> main() async {
     opens in them as before.
   - Graph: an editor's transactions run on the control thread while the DAW
     plays; the DAW hears that its project and maybe the latency changed.
-  - Input: with `inputs` 1 in `plugin.json` an auxiliary stereo bus, off until
-    the DAW switches it on; most DAWs show it as a side-chain.
+  - Inputs: `inputs` in `plugin.json` gives the plugin up to sixteen auxiliary stereo
+    buses, "Input 01" to "Input 16", or "Input" for the only one. They are off until
+    the DAW switches them on, and each is the input bus of the graph with the same
+    number; most DAWs show them as side-chains. An input that is off, without buffers
+    or left out by the DAW is silence. A project saved with fewer inputs loads, and
+    its inputs are the first ones.
   - Assets: the content of the app the plugin ships in, found through the
     link a DAW loads it by, or through the app's bundle id.
   - Symbol hygiene (plugin-004): the bundle exports only the three VST3
@@ -242,6 +254,14 @@ Future<void> main() async {
   answers the second input: names, events at their output and frame, one tone from
   two sources at one output, the room, the counts, held notes, the state and the way
   of the second input.
+- `host.js --inputs` runs those of `test/host/aud_vst3_input_checks.cpp` on the plugin of
+  `test/host/inputs`, sixteen audio inputs and as many MIDI outputs: a tone at each
+  input comes out of its bus and of no other, only what is on is heard, and the editor
+  `test/host/input_editor.dart` hears what the DAW switched. A note it plays at output k
+  comes back as a tone at input k, which its two recorders take; the files are read
+  again. The plugin of `test/host/graph` then loads a project of version 1.5.0
+  (`test/host/fixtures`), with one input and with sixteen. `host.js --write-project`
+  saves such a project.
 - `host.js --stays` runs those of `test/host/aud_vst3_stay_checks.cpp` on the same
   plugin with an editor that stays, `test/host/stay_editor.dart`: it starts
   without a view for a project that has its graph, plays on while views come and
@@ -291,7 +311,7 @@ Future<void> main() async {
 ## Status
 
 Before 1.0 - the API may change between minor versions. The shell
-protocol is at version 6.
+protocol is at version 7.
 
 ## Contributing
 
@@ -331,7 +351,8 @@ of Visual Studio (component "C++ Clang compiler for Windows");
 `build-plugin.js --install` copies the bundle into
 `%LOCALAPPDATA%\Programs\Common\VST3`, which REAPER and Cubase scan.
 `build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
-`trial.js`, `host.js --ports`, `host.js --stays` and `vendor-vst3sdk.js` run there.
+`trial.js`, `host.js --ports`, `host.js --inputs`, `host.js --stays` and
+`vendor-vst3sdk.js` run there.
 
 ## License
 

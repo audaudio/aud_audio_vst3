@@ -27,31 +27,17 @@
 #ifndef AUD_VST3_PORT_CHECKS_HPP
 #define AUD_VST3_PORT_CHECKS_HPP
 
-#include <functional>
 #include <string>
 
-#include "pluginterfaces/gui/iplugview.h"
+#include "aud_vst3_check_tools.hpp"
 
 namespace aud_vst3_test {
-
-// #############################################################################
-// What the host of a platform does for the checks.
-struct PortPlatform {
-  // Runs the messages of the UI thread for `ms` milliseconds.
-  std::function<void(int ms)> pump;
-  // Shows `view` in a window nobody sees; false when it refuses.
-  std::function<bool(Steinberg::IPlugView* view)> attach;
-  // Takes `view` out of its window again.
-  std::function<void(Steinberg::IPlugView* view)> detach;
-  // How long an editor lives on without a view, in milliseconds.
-  int warmMs = 0;
-};
 
 // #############################################################################
 // Runs the checks on the plugin `bundle`, whose editor prints into `log`; the
 // number of failures.
 int runPortChecks(const std::string& bundle, const std::string& log,
-                  const PortPlatform& platform);
+                  const CheckPlatform& platform);
 
 }  // namespace aud_vst3_test
 

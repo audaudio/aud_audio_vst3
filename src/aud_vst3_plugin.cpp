@@ -41,6 +41,14 @@ std::u16string utf16(const std::string& text) {
   return Steinberg::Vst::StringConvert::convert(text);
 }
 
+// The name of the audio input `index`, from 0, of `count`: with two digits, as a DAW
+// may sort its buses by their names, or "Input" for the only one.
+std::string inputName(uint32_t index, uint32_t count) {
+  if (count == 1) return "Input";
+  const std::string number = std::to_string(index + 1);
+  return std::string("Input ") + (number.size() < 2 ? "0" : "") + number;
+}
+
 // The header of the plugin state: magic, version, length, then the state
 // as JSON text. Version 1 was the spike's graph document, which the shell
 // refuses.
@@ -154,10 +162,7 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   }
   clock_ = TransportClock(settings_.freeRunningTransport);
   setVoiceBudget(settings_.voiceBudget);
-  // Off until the DAW switches it on.
-  if (settings_.inputs > 0) {
-    addAudioInput(STR16("Input"), SpeakerArr::kStereo, kAux, 0);
-  }
+  addAudioInputs();
   addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
   addEventInput(STR16("MIDI In"), kMidiChannels);
   // The second input: what arrives there goes to the editor, not the graph.
@@ -202,6 +207,18 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   rtEngine_.store(engine_.get(), std::memory_order_release);
   logInfo(settings_.name + " is ready, content in " + content);
   return kResultOk;
+}
+
+// They exist from the start, whatever the state: a DAW counts them once. Off until
+// the DAW switches them on.
+void Plugin::addAudioInputs() {
+  for (uint32_t b = 0; b < settings_.inputs; ++b) {
+    const std::u16string name = utf16(inputName(b, settings_.inputs));
+    addAudioInput(reinterpret_cast<const TChar*>(name.c_str()), SpeakerArr::kStereo,
+                  kAux, 0);
+  }
+  inputs_.resize(2 * settings_.inputs);
+  inputChannels_.assign(inputs_.size(), nullptr);
 }
 
 void Plugin::addParameters() {
@@ -309,6 +326,24 @@ tresult PLUGIN_API Plugin::terminate() {
   if (uiThread_) releaseUiThread();
   uiThread_ = false;
   return SingleComponentEffect::terminate();
+}
+
+// Which inputs are on counts from the next block on, and the editor hears of it from
+// its session.
+tresult PLUGIN_API Plugin::activateBus(MediaType type, BusDirection dir, int32 index,
+                                       TBool state) {
+  // The SDK reads the list of the buses at a negative index.
+  if (index < 0) return kInvalidArgument;
+  const tresult result = SingleComponentEffect::activateBus(type, dir, index, state);
+  if (result == kResultTrue && type == kAudio && dir == kInput) {
+    const uint32_t bit = 1u << index;
+    if (state != 0) {
+      inputsOn_.fetch_or(bit, std::memory_order_relaxed);
+    } else {
+      inputsOn_.fetch_and(~bit, std::memory_order_relaxed);
+    }
+  }
+  return result;
 }
 
 tresult PLUGIN_API Plugin::setActive(TBool state) {
@@ -575,10 +610,12 @@ tresult PLUGIN_API Plugin::setBusArrangements(SpeakerArrangement* inputs,
                                               int32 numIns,
                                               SpeakerArrangement* outputs,
                                               int32 numOuts) {
-  // The input may be left out, as may every one of a plugin without it.
+  // The last inputs may be left out, or all of them.
   const bool inputsFit =
-      numIns == 0 || (numIns == 1 && settings_.inputs == 1 &&
-                      inputs[0] == SpeakerArr::kStereo);
+      numIns >= 0 && static_cast<uint32_t>(numIns) <= settings_.inputs &&
+      std::all_of(inputs, inputs + numIns, [](SpeakerArrangement arrangement) {
+        return arrangement == SpeakerArr::kStereo;
+      });
   if (inputsFit && numOuts == 1 && outputs[0] == SpeakerArr::kStereo) {
     return SingleComponentEffect::setBusArrangements(inputs, numIns, outputs,
                                                      numOuts);
@@ -600,9 +637,8 @@ tresult PLUGIN_API Plugin::setupProcessing(ProcessSetup& setup) {
   }
   sampleRate_ = setup.sampleRate;
   clock_.reset(setup.sampleRate);
-  for (size_t c = 0; settings_.inputs > 0 && c < input_.size(); ++c) {
-    input_[c].assign(static_cast<size_t>(setup.maxSamplesPerBlock), 0.0f);
-    inputChannels_[c] = input_[c].data();
+  for (std::vector<float>& channel : inputs_) {
+    channel.assign(static_cast<size_t>(setup.maxSamplesPerBlock), 0.0f);
   }
   for (size_t c = 0; c < unheard_.size(); ++c) {
     unheard_[c].assign(static_cast<size_t>(setup.maxSamplesPerBlock), 0.0f);
@@ -661,7 +697,8 @@ tresult PLUGIN_API Plugin::process(ProcessData& data) {
         engine->waitForPreset(kOfflineLoadMs);
       }
       EngineBlock block;
-      block.inputs = takeInput(data, frames);
+      block.inputs = takeInputs(data, frames);
+      block.numInputs = settings_.inputs;
       block.outputs = outputs;
       block.channels = channels;
       block.frames = frames;
@@ -927,20 +964,28 @@ float** Plugin::takeOutputs(ProcessData& data, uint32_t frames,
   return unheardChannels_.data();
 }
 
-// The input the DAW hands over, copied; null for an input that is off.
-const float* const* Plugin::takeInput(ProcessData& data,
-                                      uint32_t frames) AUD_VST3_NONBLOCKING {
-  if (settings_.inputs == 0 || data.numInputs < 1 || data.inputs == nullptr) {
+// The inputs that are on and that the DAW brings two channels for, copied; the others
+// are null, and all of it is when none is on. A DAW may bring fewer buses than there
+// are. Its silence flags are not read: a wrong one would be a hole in a recording.
+const float* const* Plugin::takeInputs(ProcessData& data,
+                                       uint32_t frames) AUD_VST3_NONBLOCKING {
+  const uint32_t on = inputsOn_.load(std::memory_order_relaxed);
+  if (on == 0 || data.numInputs < 1 || data.inputs == nullptr ||
+      frames > inputs_[0].size()) {
     return nullptr;
   }
-  const AudioBusBuffers& bus = data.inputs[0];
-  if (bus.numChannels != 2 || bus.channelBuffers32 == nullptr ||
-      bus.channelBuffers32[0] == nullptr || bus.channelBuffers32[1] == nullptr ||
-      frames > input_[0].size()) {
-    return nullptr;
-  }
-  for (size_t c = 0; c < input_.size(); ++c) {
-    std::copy_n(bus.channelBuffers32[c], frames, input_[c].data());
+  const uint32_t brought = static_cast<uint32_t>(data.numInputs);
+  for (uint32_t b = 0; b < settings_.inputs; ++b) {
+    const AudioBusBuffers* bus = b < brought ? &data.inputs[b] : nullptr;
+    const bool isHeard = (on >> b & 1) != 0 && bus != nullptr &&
+                         bus->numChannels == 2 && bus->channelBuffers32 != nullptr &&
+                         bus->channelBuffers32[0] != nullptr &&
+                         bus->channelBuffers32[1] != nullptr;
+    for (uint32_t c = 0; c < 2; ++c) {
+      std::vector<float>& copy = inputs_[2 * b + c];
+      if (isHeard) std::copy_n(bus->channelBuffers32[c], frames, copy.data());
+      inputChannels_[2 * b + c] = isHeard ? copy.data() : nullptr;
+    }
   }
   return inputChannels_.data();
 }
@@ -1103,6 +1148,9 @@ void Plugin::connectEditor(const void* owner, int64_t version, EditorSender send
         });
     // What its MIDI lost, for an editor that knows the message.
     if (version >= kPortsProtocolVersion) session_->watchMidi(&editorMidi_);
+    if (version >= kInputsProtocolVersion && settings_.inputs > 0) {
+      session_->watchInputs(&inputsOn_);
+    }
   }
   session_->setHearsTransport(true);
 }
@@ -1235,6 +1283,9 @@ void Plugin::describe(aud::Json* welcome) const {
   welcome->set("mergesSources", aud::Json::ofBool(true));
   welcome->set("hasRemoteInput", aud::Json::ofBool(!settings_.remoteInput.empty()));
   welcome->set("editorStays", aud::Json::ofBool(settings_.keepsEditor));
+  welcome->set("audioInputs", aud::Json::ofNumber(settings_.inputs));
+  welcome->set("audioInputsOn",
+               audioInputsOn(inputsOn_.load(std::memory_order_relaxed)));
 }
 
 void Plugin::applyPortNames() {

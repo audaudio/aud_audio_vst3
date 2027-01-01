@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "name": "Aud Inputs",
+  "vendor": "audaudio",
+  "url": "https://example.com",
+  "version": "0.2.0",
+  "bundleId": "com.example.audAudioVst3Inputs",
+  "classId": "415544495633494E5055545300000001",
+  "subCategories": "Instrument|Synth",
+  "packages": ["aud_audio_file"],
+  "document": "document.json",
+  "presets": "presets.json",
+  "content": [],
+  "inputs": 16,
+  "voiceBudget": 0,
+  "parameters": [
+    { "node": "low", "param": "master", "name": "Inputs 1 to 8" },
+    { "node": "high", "param": "master", "name": "Inputs 9 to 16" }
+  ],
+  "controls": [],
+  "editor": null,
+  "midiPorts": 16
+}

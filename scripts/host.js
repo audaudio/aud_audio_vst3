@@ -23,8 +23,17 @@
 //     views come and go, it comes back after a crash and ends with the instance and
 //     with the host; the checks of test/host/aud_vst3_stay_checks.cpp
 //
-// --ports and --stays run on macOS and Windows, where the host is
-// test/host/aud_vst3_host_win.cpp; the others on macOS.
+//   node scripts/host.js --inputs               the plugin of test/host/inputs with
+//     sixteen audio inputs, whose editor test/host/input_editor.dart hears which are
+//     on and records what comes back from the outputs; then the plugin of
+//     test/host/graph with one input and with sixteen, which loads a project that was
+//     saved with one; the checks of test/host/aud_vst3_input_checks.cpp
+//   node scripts/host.js --write-project <file>  saves such a project: the state of the
+//     plugin of test/host/graph after its editor test/host/project_editor.dart changed
+//     the graph. test/host/fixtures/one_input.vststate is one of version 1.5.0
+//
+// --ports, --inputs, --write-project and --stays run on macOS and Windows, where the
+// host is test/host/aud_vst3_host_win.cpp; the others on macOS.
 
 'use strict';
 
@@ -81,7 +90,11 @@ const hostSdkSources = [
 ];
 
 // The checks both hosts run.
-const checkSources = ['aud_vst3_port_checks.cpp', 'aud_vst3_stay_checks.cpp'];
+const checkSources = [
+  'aud_vst3_input_checks.cpp',
+  'aud_vst3_port_checks.cpp',
+  'aud_vst3_stay_checks.cpp',
+];
 
 async function buildHost() {
   const flags = [
@@ -204,24 +217,46 @@ const portRuns = {
   },
 };
 
-// The plugin of test/host/ports for one of portRuns with its editor, which Dart
-// compiles: into an app inside the bundle on macOS, into an executable next to the
-// plugin's binary on Windows; returns the bundle.
-async function portsPlugin({ out: outName, editor, source, changes }) {
+// The plugins of --inputs and --write-project.
+const inputsPlugin = {
+  directory: 'inputs',
+  out: 'inputs',
+  editor: 'InputEditor',
+  source: 'input_editor.dart',
+  changes: {},
+};
+const projectPlugin = {
+  directory: 'graph',
+  out: 'project',
+  editor: 'ProjectEditor',
+  source: 'project_editor.dart',
+  changes: {},
+};
+
+// The plugin of test/host/<directory>, that of portRuns by default, with the keys
+// `changes` of its plugin.json and its editor, which Dart compiles: into an app inside
+// the bundle on macOS, into an executable next to the plugin's binary on Windows.
+// Without `editor` it has none. Returns the bundle.
+async function testPlugin({ directory = 'ports', out: outName, editor, source, changes }) {
   const out = path.join(buildDir, outName);
   fs.mkdirSync(out, { recursive: true });
-  const original = path.join(root, 'test', 'host', 'ports');
+  const original = path.join(root, 'test', 'host', directory);
   for (const file of ['document.json', 'presets.json']) {
     fs.copyFileSync(path.join(original, file), path.join(out, file));
   }
   const config = {
     ...JSON.parse(fs.readFileSync(path.join(original, 'plugin.json'), 'utf8')),
     ...changes,
-    editor: windows ? `bundle:Contents/x86_64-win/${editor}.exe` : `${editor}.app`,
+    editor: !editor
+      ? null
+      : windows
+        ? `bundle:Contents/x86_64-win/${editor}.exe`
+        : `${editor}.app`,
   };
   const configFile = path.join(out, 'plugin.json');
   fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
   const args = ['--config', configFile, '--out', out];
+  if (!editor) return build(parseArgs(args));
   if (!windows) {
     return build(parseArgs([...args, '--editor', buildEditorApp(out, editor, source)]));
   }
@@ -269,23 +304,78 @@ async function endsWithItsHost(binary, bundle, log) {
   return ok;
 }
 
+// Runs the host `binary` with `args`; what the plugin and its editor print goes into
+// `log`, whose end is shown when a check fails. Returns whether all passed.
+function runHost(binary, args, log, env = {}) {
+  fs.rmSync(log, { force: true });
+  const result = spawnSync(binary, args, {
+    stdio: 'inherit',
+    env: { ...process.env, AUD_VST3_LOG: log, ...env },
+  });
+  if (result.status !== 0 && fs.existsSync(log)) {
+    console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-40).join('\n'));
+  }
+  return result.status === 0;
+}
+
+// Reads the files the editor of --inputs recorded, which its line `takes` in `log`
+// names, and removes them. Returns whether each holds what it has to.
+function readTakes(log) {
+  const line = fs
+    .readFileSync(log, 'utf8')
+    .split(/\r?\n/)
+    .find((entry) => entry.startsWith('{"editor":"takes"'));
+  if (!line) return false;
+  const { folder } = JSON.parse(line);
+  const args = ['run', path.join(root, 'test', 'host', 'read_takes.dart'), folder];
+  // dart is a batch file on Windows, which only a shell starts.
+  const result = spawnSync('dart', windows ? args.map((arg) => `"${arg}"`) : args, {
+    cwd: root,
+    stdio: 'inherit',
+    shell: windows,
+  });
+  fs.rmSync(folder, { recursive: true, force: true });
+  return result.status === 0;
+}
+
+// The checks of the audio inputs; returns whether all passed.
+async function runInputs() {
+  const bundle = await testPlugin(inputsPlugin);
+  const binary = await (windows ? buildWindowsHost() : buildHost());
+  const log = path.join(buildDir, 'inputs', 'editor.log');
+  const results = [
+    runHost(binary, [bundle, '--inputs', log], log) && readTakes(log),
+    runHost(binary, [bundle, '--older-editor', log], log, { AUD_TEST_PROTOCOL: '6' }),
+  ];
+  const project = path.join(root, 'test', 'host', 'fixtures', 'one_input.vststate');
+  for (const inputs of [1, 16]) {
+    const plugin = await testPlugin({
+      directory: 'graph',
+      out: `project-${inputs}`,
+      changes: { inputs },
+    });
+    results.push(runHost(binary, [plugin, '--project', project], log));
+  }
+  return results.every(Boolean);
+}
+
 async function main() {
   let args = process.argv.slice(2);
+  if (args[0] === '--inputs') process.exit((await runInputs()) ? 0 : 1);
+  if (args[0] === '--write-project') {
+    const bundle = await testPlugin(projectPlugin);
+    const binary = await (windows ? buildWindowsHost() : buildHost());
+    const log = path.join(buildDir, 'project', 'editor.log');
+    const written = [bundle, '--write-project', log, path.resolve(args[1])];
+    process.exit(runHost(binary, written, log) ? 0 : 1);
+  }
   const portRun = portRuns[args[0]];
   if (portRun) {
-    const bundle = await portsPlugin(portRun);
+    const bundle = await testPlugin(portRun);
     const log = path.join(buildDir, portRun.out, 'editor.log');
     const binary = await (windows ? buildWindowsHost() : buildHost());
-    fs.rmSync(log, { force: true });
-    const result = spawnSync(binary, [bundle, args[0], log], {
-      stdio: 'inherit',
-      env: { ...process.env, AUD_VST3_LOG: log },
-    });
-    if (result.status !== 0 && fs.existsSync(log)) {
-      console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-40).join('\n'));
-    }
     const passed =
-      result.status === 0 &&
+      runHost(binary, [bundle, args[0], log], log) &&
       (args[0] !== '--stays' || (await endsWithItsHost(binary, bundle, log)));
     process.exit(passed ? 0 : 1);
   }

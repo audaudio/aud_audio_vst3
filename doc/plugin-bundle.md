@@ -87,6 +87,10 @@ bundle, without `Info.plist`, `PkgInfo` and `Helpers`:
   // On Windows the editor's executable as a location like those of
   // `content`, e.g. "containing-folder:example.exe".
   "editor": "Example Editor.app",
+  // The stereo audio inputs, 0 to 16: auxiliary buses "Input 01" to "Input 16", or
+  // "Input" for one, which the DAW switches on. The document names the first of them
+  // at least, "inputChannels": [2] (doc/plugin-config.md of aud_audio_plugin).
+  "inputs": 0,
   // The event outputs behind "MIDI Out", and the name of a second event input
   // for the editor (doc/plugin-config.md of aud_audio_plugin). A DAW lists each
   // output as the input of a track.

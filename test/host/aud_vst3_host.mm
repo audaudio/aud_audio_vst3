@@ -17,7 +17,8 @@
 // - rendered in realtime mode at 128 frames, the longest block stays
 //   within the block's time
 // - with --graph the graph an editor changes, with --ports the MIDI outputs and
-//   the second MIDI input (aud_vst3_port_checks.hpp), with --stays an editor
+//   the second MIDI input (aud_vst3_port_checks.hpp), with --inputs, --older-editor
+//   and --project the audio inputs (aud_vst3_input_checks.hpp), with --stays an editor
 //   without a view (aud_vst3_stay_checks.hpp)
 //
 // Every preset's sound can go to WAV files (--wav <dir>), 32-bit float, to
@@ -85,6 +86,7 @@
 #include "public.sdk/source/vst/hosting/module.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 
+#include "aud_vst3_input_checks.hpp"
 #include "aud_vst3_port_checks.hpp"
 #include "aud_vst3_stay_checks.hpp"
 
@@ -898,16 +900,16 @@ class ViewWindow {
   IPlugView* shown_ = nullptr;
 };
 
-// The checks of aud_vst3_port_checks.hpp; the number of failures.
-int runPorts(const std::string& bundle, const std::string& log) {
-  ViewWindow window;
-  aud_vst3_test::PortPlatform platform;
+// What the checks of aud_vst3_port_checks.hpp and aud_vst3_input_checks.hpp need of
+// this platform; `window` outlives it.
+aud_vst3_test::CheckPlatform checkPlatform(ViewWindow& window) {
+  aud_vst3_test::CheckPlatform platform;
   platform.pump = [](int ms) { ViewWindow::pump(ms / 1000.0); };
   platform.attach = [&](IPlugView* view) { return window.attach(view); };
   platform.detach = [&](IPlugView*) { window.detach(); };
   // kWarmSeconds of aud_vst3_editor.mm.
   platform.warmMs = 10'000;
-  return aud_vst3_test::runPortChecks(bundle, log, platform);
+  return platform;
 }
 
 // Runs `run`, one of the runs of aud_vst3_stay_checks.hpp. `log` is the file
@@ -1397,7 +1399,17 @@ int main(int argc, char** argv) {
     else if (arg == "--loopback") loopback = true;
     else if (arg == "--fixtures" && i + 1 < argc) fixtures = argv[++i];
     else if (arg == "--graph" && i + 1 < argc) graphLog = argv[++i];
-    else if (arg == "--ports" && i + 1 < argc) return runPorts(argv[1], argv[++i]);
+    else if (arg == "--ports" && i + 1 < argc) {
+      ViewWindow window;
+      return aud_vst3_test::runPortChecks(bundle, argv[++i], checkPlatform(window));
+    }
+    else if (arg == "--inputs" || arg == "--older-editor" || arg == "--project" ||
+             arg == "--write-project") {
+      ViewWindow window;
+      const int failed =
+          aud_vst3_test::runInputs({argv + 1, argv + argc}, checkPlatform(window));
+      return failed < 0 ? 100 : failed;
+    }
     else if ((arg == "--stays" || arg == "--stays-hang") && i + 1 < argc) {
       staysRun = arg == "--stays" ? checkStays : hangWithEditor;
       staysLog = argv[++i];

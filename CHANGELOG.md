@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.0 - 2027-01-01
+
+### Added
+
+- Offer a DAW up to sixteen stereo audio inputs, "Input 01" to "Input 16"
+- Tell an editor which audio inputs the DAW has switched on, with version 7 of the
+shell protocol
+
+### Changed
+
+- Take an audio input the DAW has not switched on as silence
+- Load projects that were saved with fewer inputs; an older version with fewer
+inputs plays its own graph for a project saved with more and keeps the saved one
+- The audio inputs were not run on Windows yet
+
 ## 1.5.0 - 2027-01-01
 
 ### Changed

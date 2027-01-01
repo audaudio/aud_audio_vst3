@@ -4,13 +4,14 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
-// The test host of Windows: it runs the checks of aud_vst3_port_checks.cpp or
-// those of aud_vst3_stay_checks.cpp on a plugin. Its main thread is the UI thread
-// of the plugin, whose messages it pumps; the view goes into a window nobody sees.
-// scripts/host.js --ports and --stays build it; --stays-hang starts an editor
-// without a view and waits to be ended.
+// The test host of Windows: it runs the checks of aud_vst3_port_checks.cpp, those of
+// aud_vst3_input_checks.cpp or those of aud_vst3_stay_checks.cpp on a plugin. Its main
+// thread is the UI thread of the plugin, whose messages it pumps; the view goes into a
+// window nobody sees. scripts/host.js --ports, --inputs and --stays build it;
+// --stays-hang starts an editor without a view and waits to be ended.
 //
 //   aud_vst3_host_win <bundle.vst3> --ports|--stays|--stays-hang <log>
+//   aud_vst3_host_win <bundle.vst3> and the runs of aud_vst3_input_checks.hpp
 
 #include <windows.h>
 // Not part of a lean windows.h.
@@ -24,6 +25,7 @@
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/module.h"
 
+#include "aud_vst3_input_checks.hpp"
 #include "aud_vst3_port_checks.hpp"
 #include "aud_vst3_stay_checks.hpp"
 #include "aud_vst3_test_instance.hpp"
@@ -133,24 +135,28 @@ int runStays(const std::string& bundle, const std::string& log,
 
 int main(int argc, char** argv) {
   const std::string mode = argc >= 4 ? argv[2] : "";
-  if (mode != "--ports" && mode != "--stays" && mode != "--stays-hang") {
-    std::printf("usage: aud_vst3_host_win <bundle.vst3> --ports|--stays|--stays-hang <log>\n");
-    return 100;
-  }
   window = makeWindow();
   if (window == nullptr) {
     std::printf("FAIL no window: %lu\n", GetLastError());
     return 100;
   }
-  aud_vst3_test::PortPlatform platform;
+  aud_vst3_test::CheckPlatform platform;
   platform.pump = pump;
   platform.attach = attach;
   platform.detach = [](Steinberg::IPlugView* view) { view->removed(); };
-  const int failures =
-      mode == "--ports" ? aud_vst3_test::runPortChecks(argv[1], argv[3], platform)
-                        : runStays(argv[1], argv[3],
-                                   mode == "--stays" ? checkStays : hangWithEditor);
+  int failures = aud_vst3_test::runInputs({argv + 1, argv + argc}, platform);
+  if (mode == "--ports") {
+    failures = aud_vst3_test::runPortChecks(argv[1], argv[3], platform);
+  } else if (mode == "--stays" || mode == "--stays-hang") {
+    failures = runStays(argv[1], argv[3], mode == "--stays" ? checkStays : hangWithEditor);
+  }
   DestroyWindow(window);
+  if (failures < 0) {
+    std::printf("usage: aud_vst3_host_win <bundle.vst3> --ports|--stays|--stays-hang|"
+                "--inputs|--older-editor <log>, --project <state> or --write-project <log> "
+                "<state>\n");
+    return 100;
+  }
   std::printf(failures == 0 ? "passed\n" : "%d failed\n", failures);
   return failures;
 }
