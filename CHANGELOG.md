@@ -2,9 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- Offer a DAW up to sixteen stereo audio inputs, "Input 01" to "Input 16"
+- Tell an editor which audio inputs the DAW has switched on, with version 7 of the
+shell protocol
+
 ### Changed
 
-- Offer a DAW up to sixteen stereo audio inputs
+- Take an audio input the DAW has not switched on as silence
+- Load projects that were saved with fewer inputs; an older version with fewer
+inputs plays its own graph for a project saved with more and keeps the saved one
 
 ## 1.5.0 - 2027-01-01
 
@@ -123,7 +131,6 @@
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.4.0 - 2026-10-26
 
@@ -251,7 +258,6 @@
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
-
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -300,7 +306,6 @@
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
-
 
 ## 0.0.2 - 2026-10-08
 
