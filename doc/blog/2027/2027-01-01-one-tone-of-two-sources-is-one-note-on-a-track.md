@@ -42,6 +42,6 @@ found in the LICENSE file in the root of this package.
 
 ## Open Points
 
-- Not run on Windows yet; the check is in the part of the host both platforms
-  share
+- Not run on Windows yet. Reading the editor's MIDI and the check are in the parts
+  both platforms share, so nothing of it is written for Windows alone
 - How a DAW draws the notes of such an output was not looked at

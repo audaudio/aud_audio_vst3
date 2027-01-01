@@ -43,7 +43,8 @@ found in the LICENSE file in the root of this package.
 
 ## Offene Punkte
 
-- Unter Windows noch nicht gelaufen; die Prüfung liegt in dem Teil des Hosts,
-  den beide Plattformen teilen
+- Unter Windows noch nicht gelaufen. Das Lesen des MIDI eines Editors und die
+  Prüfung liegen in den Teilen, die beide Plattformen teilen; nichts davon ist für
+  Windows allein geschrieben
 - Wie eine DAW die Noten eines solchen Ausgangs zeichnet, hat noch niemand
   angesehen
