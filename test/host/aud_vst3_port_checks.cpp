@@ -393,6 +393,7 @@ bool checkWelcome(EditorLog& editor) {
   const std::string welcome = editor.waitFor("welcome", 60000);
   expect("the editor starts and hears of 64 outputs and a second input",
          numberIn(welcome, "midiPorts") == kOutputs &&
+             numberIn(welcome, "mergesSources") == 1 &&
              numberIn(welcome, "hasRemoteInput") == 1 && numberIn(welcome, "version") >= 5,
          welcome);
   return !welcome.empty();
@@ -594,6 +595,43 @@ int fullOutputs(const std::vector<Left>& left, int64_t at) {
   return full;
 }
 
+// The notes of the key 60 that left `bus` from `at` on, in their order, as
+// "<frame behind at> on <velocity>".
+std::vector<std::string> notesLeft(const std::vector<Left>& left, int32 bus, int64_t at) {
+  std::vector<std::string> notes;
+  for (const Left& l : left) {
+    const bool isOn = isNote(l.event, true, 60);
+    if (l.bus != bus || l.frame < at || !(isOn || isNote(l.event, false, 60))) continue;
+    const float velocity = isOn ? l.event.noteOn.velocity : l.event.noteOff.velocity;
+    notes.push_back(std::to_string(l.frame - at) + (isOn ? " on " : " off ") +
+                    std::to_string(std::lround(velocity * 127)));
+  }
+  return notes;
+}
+
+// portMerge: a tone two sources play at one output is one note there, from the
+// first note on to the last note off. Without their names it is two.
+void checkPortMerge(const Rig& rig) {
+  askEditor(rig.player, 4);
+  const std::string merges = rig.editor.waitFor("merges", 10000);
+  const int64_t at = numberIn(merges, "at");
+  expect("portMerge: the editor plays one tone from two sources", at > 0, merges);
+  playUntil(rig, at + 1000);
+  const std::vector<Left> left = rig.player.left();
+  using Notes = std::vector<std::string>;
+  const auto check = [&](const std::string& what, int32 port, const Notes& expected) {
+    const Notes notes = notesLeft(left, port, at + port);
+    std::string heard;
+    for (const std::string& note : notes) heard += (heard.empty() ? "" : ", ") + note;
+    expect("portMerge: " + what, notes == expected, heard);
+  };
+  check("one note from the first on to the last off", 7, {"0 on 100", "300 off 5"});
+  check("struck again, the note off in front of the note on", 8,
+        {"0 on 100", "100 off 64", "100 on 90", "300 off 5"});
+  check("two notes without the names of the sources", 9,
+        {"0 on 100", "100 on 90", "200 off 4", "300 off 5"});
+}
+
 // portRoom: 100 timed controllers at each output and none refused.
 void checkPortRoom(const Rig& rig) {
   askEditor(rig.player, 1);
@@ -659,6 +697,7 @@ bool checkWithEditor(const Rig& rig) {
   checkPortNames(rig);
   checkPortNotes(rig);
   checkRemote(rig);
+  checkPortMerge(rig);
   checkPortRoom(rig);
   checkPortOverflow(rig);
   checkPortHeld(rig, view);

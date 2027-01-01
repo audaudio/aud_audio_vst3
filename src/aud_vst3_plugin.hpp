@@ -255,15 +255,15 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 
   // ...........................................................................
   // [UI thread] A message of the editor of `owner` that needs no view and that
-  // both platforms handle alike: `graph`, `midi`, `portNames` or `settings`.
-  // True when it took the message, whatever it did with it. A message of another
-  // editor than the connected one does nothing, but for the settings, which count
-  // for the next editor as well.
+  // both platforms handle alike: `graph`, `midi`, `portNames`, `portRetrigger` or
+  // `settings`. True when it took the message, whatever it did with it. A message
+  // of another editor than the connected one does nothing, but for the settings,
+  // which count for the next editor as well.
   bool editorMessage(const void* owner, const aud::Json& message);
 
   // ...........................................................................
   // [UI thread] What the welcome says of the instance beyond its parameters:
-  // `midiPorts`, `hasRemoteInput` and `editorStays`.
+  // `midiPorts`, `mergesSources`, `hasRemoteInput` and `editorStays`.
   void describe(aud::Json* welcome) const;
 
   // ...........................................................................
@@ -373,6 +373,8 @@ class Plugin : public Steinberg::Vst::SingleComponentEffect,
 
   // [UI thread] Gives the event outputs the names of ports_.
   void applyPortNames();
+  // [UI thread] The part of editorMessage() for `portRetrigger`.
+  void editorPortRetrigger(const aud::Json& message);
 
   // [UI thread] Tells the DAW that the names of the buses changed and that
   // the project did.
