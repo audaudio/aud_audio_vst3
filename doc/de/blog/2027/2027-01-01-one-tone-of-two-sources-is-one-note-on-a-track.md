@@ -39,12 +39,11 @@ found in the LICENSE file in the root of this package.
 
 - Auf dem Mac zählt der Host am Bus des ersten Ausgangs ein Note-on und ein
   Note-off, zu ihren Frames, und am zweiten das Note-off vor dem Note-on
-  desselben Frames
+  desselben Frames. Die Prüfung besteht auch unter Windows
+- Das Lesen des MIDI eines Editors und die Prüfung liegen in den Teilen, die beide
+  Plattformen teilen; nichts davon ist für Windows allein geschrieben
 
 ## Offene Punkte
 
-- Unter Windows noch nicht gelaufen. Das Lesen des MIDI eines Editors und die
-  Prüfung liegen in den Teilen, die beide Plattformen teilen; nichts davon ist für
-  Windows allein geschrieben
 - Wie eine DAW die Noten eines solchen Ausgangs zeichnet, hat noch niemand
   angesehen
