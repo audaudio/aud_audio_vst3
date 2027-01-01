@@ -54,17 +54,21 @@ packages:
   aud_audio_graph:
     dependency: "direct main"
     description:
-      path: "../aud_audio_graph"
-      relative: true
-    source: path
-    version: "1.7.1"
+      path: "."
+      resolved-ref: "0a640d4db60c165aed01750e485efc6b77ce5ba4"
+      tag-pattern: "{{version}}"
+      url: "git@github.com:audaudio/aud_audio_graph.git"
+    source: git
+    version: "1.8.0"
   aud_audio_plugin:
     dependency: "direct main"
     description:
-      path: "../aud_audio_plugin"
-      relative: true
-    source: path
-    version: "1.8.0"
+      path: "."
+      resolved-ref: "479024ed7d2b5ae909ab8da1ffe0682719fccce0"
+      tag-pattern: "{{version}}"
+      url: "git@github.com:audaudio/aud_audio_plugin.git"
+    source: git
+    version: "1.9.0"
   aud_midi_standard:
     dependency: transitive
     description:

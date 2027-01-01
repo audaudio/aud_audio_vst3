@@ -14,7 +14,7 @@ dependencies:
     git:
       url: git@github.com:audaudio/aud_audio_plugin.git
       tag_pattern: "{{version}}"
-    version: ^1.8.0
+    version: ^1.9.0
   aud_audio_core:
     git:
       url: git@github.com:audaudio/aud_audio_core.git
@@ -24,7 +24,7 @@ dependencies:
     git:
       url: git@github.com:audaudio/aud_audio_graph.git
       tag_pattern: "{{version}}"
-    version: ^1.7.0
+    version: ^1.8.0
 dev_dependencies:
   # The recorder of the plugin in test/host/inputs, compiled by the recipe of
   # aud_audio_plugin, and the reader of what it wrote.
