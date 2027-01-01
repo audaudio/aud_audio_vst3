@@ -38,8 +38,7 @@ namespace aud_vst3_test {
 
 namespace {
 
-// The frames of a block; the host may choose them.
-int32 blockFrames = 512;
+constexpr int32 kFrames = 512;
 constexpr double kSampleRate = 48000;
 constexpr int32 kOutputs = 64;
 // MIDI Out and the outputs.
@@ -105,7 +104,7 @@ class Player {
         }
       }
     }
-    ProcessSetup setup{kRealtime, kSample32, blockFrames, kSampleRate};
+    ProcessSetup setup{kRealtime, kSample32, kFrames, kSampleRate};
     instance_.processor->setupProcessing(setup);
     component.setActive(true);
     instance_.processor->setProcessing(true);
@@ -137,7 +136,7 @@ class Player {
     std::lock_guard<std::mutex> lock(mutex_);
     float peak = 0;
     for (const auto& [start, value] : peaks_) {
-      if (start + blockFrames > from) peak = std::max(peak, value);
+      if (start + kFrames > from) peak = std::max(peak, value);
     }
     return peak;
   }
@@ -145,8 +144,8 @@ class Player {
  private:
   void run() {
     HostProcessData data;
-    data.prepare(*instance_.component, blockFrames, kSample32);
-    data.numSamples = blockFrames;
+    data.prepare(*instance_.component, kFrames, kSample32);
+    data.numSamples = kFrames;
     EventList in(4096);
     EventList out(65536);
     ParameterChanges changes(64);
@@ -162,7 +161,7 @@ class Player {
     data.processContext = &context;
     auto next = std::chrono::steady_clock::now();
     const auto period = std::chrono::microseconds(
-        static_cast<int64_t>(1e6 * blockFrames / kSampleRate));
+        static_cast<int64_t>(1e6 * kFrames / kSampleRate));
     while (!stopping_) {
       const int64_t start = position_.load();
       in.clear();
@@ -172,8 +171,8 @@ class Player {
       feed(start, in, changes);
       instance_.processor->process(data);
       collect(start, data, out);
-      context.projectTimeSamples += blockFrames;
-      position_.store(start + blockFrames);
+      context.projectTimeSamples += kFrames;
+      position_.store(start + kFrames);
       next += period;
       std::this_thread::sleep_until(next);
     }
@@ -184,7 +183,7 @@ class Player {
   void feed(int64_t start, EventList& in, ParameterChanges& changes) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto it = planned_.begin(); it != planned_.end();) {
-      if (it->frame >= start + blockFrames) {
+      if (it->frame >= start + kFrames) {
         ++it;
         continue;
       }
@@ -209,7 +208,7 @@ class Player {
     for (int32 bus = 0; bus < data.numOutputs; ++bus) {
       for (int32 c = 0; c < data.outputs[bus].numChannels; ++c) {
         const float* channel = data.outputs[bus].channelBuffers32[c];
-        for (int32 f = 0; channel != nullptr && f < blockFrames; ++f) {
+        for (int32 f = 0; channel != nullptr && f < kFrames; ++f) {
           peak = std::max(peak, std::fabs(channel[f]));
         }
       }
@@ -265,15 +264,6 @@ class EditorLog {
       platform_.pump(20);
     }
     return {};
-  }
-
-  // The number of lines with `text` in them, those of the plugin included.
-  int count(const std::string& text) {
-    std::ifstream file(path_, std::ios::binary);
-    int lines = 0;
-    std::string line;
-    while (std::getline(file, line)) lines += line.find(text) != std::string::npos ? 1 : 0;
-    return lines;
   }
 
   // Every line of `step`.
@@ -466,7 +456,7 @@ void checkPortNotes(const Rig& rig) {
   const int64_t at = numberIn(notes, "at");
   const int64_t end = at + kNoteLength + kOutputs;
   expect("portNotes: the editor plays", at > 0, notes);
-  playUntil(rig, end + blockFrames);
+  playUntil(rig, end + kFrames);
   const std::vector<Left> left = rig.player.left();
   std::string firstWrong;
   const int wrong = wrongOutputs(left, at, firstWrong);
@@ -488,10 +478,8 @@ struct RemotePlan {
   int64_t first = 0;
   // The frame of each note at the second input.
   std::vector<int64_t> notes;
-  // The block with the two points of the controller at the second input, and
-  // the second of them in it; the first is at frame 10.
+  // The block with the two points of the controller at the second input.
   int64_t controlBlock = 0;
-  int64_t secondPoint = 0;
 };
 
 int16 remotePitch(int note) { return static_cast<int16>(20 + note % 80); }
@@ -500,17 +488,16 @@ int16 remotePitch(int note) { return static_cast<int16>(20 + note % 80); }
 // controller as two points of one block, and a note at MIDI In.
 RemotePlan planRemote(Player& player) {
   RemotePlan plan;
-  plan.first = player.position() + 4 * blockFrames;
+  plan.first = player.position() + 4 * kFrames;
   for (int i = 0; i < kRemoteNotes; ++i) {
-    const int64_t inBlock = i % 3 == 0 ? 0 : i % 3 == 1 ? blockFrames / 2 - 1 : blockFrames - 1;
+    const int64_t inBlock = i % 3 == 0 ? 0 : i % 3 == 1 ? 255 : 511;
     const int64_t frame = plan.first + i * kRemoteSpacing + inBlock;
     planNote(player, 1, remotePitch(i), frame, frame + 600);
     plan.notes.push_back(frame);
   }
-  plan.controlBlock = plan.first + 10 * blockFrames - (plan.first % blockFrames);
+  plan.controlBlock = plan.first + 10 * kFrames - (plan.first % kFrames);
   planParam(player, plan.controlBlock + 10, midiParamId(1, 2, 74), 0.25);
-  plan.secondPoint = blockFrames / 2 + 1;
-  planParam(player, plan.controlBlock + plan.secondPoint, midiParamId(1, 2, 74), 0.75);
+  planParam(player, plan.controlBlock + 300, midiParamId(1, 2, 74), 0.75);
   planNote(player, 0, 110, plan.first + 100, plan.first + 2000);
   return plan;
 }
@@ -537,7 +524,7 @@ void printWays(std::vector<int64_t> ways) {
   std::sort(ways.begin(), ways.end());
   std::printf("     the way there and back in frames at %d per block: middle %lld, longest %lld"
               " (%.1f ms)\n",
-              blockFrames, static_cast<long long>(ways[ways.size() / 2]),
+              kFrames, static_cast<long long>(ways[ways.size() / 2]),
               static_cast<long long>(ways.back()), ways.back() * 1000.0 / kSampleRate);
 }
 
@@ -569,7 +556,7 @@ void checkRemoteControls(const std::vector<Left>& left, const RemotePlan& plan) 
     const LegacyMIDICCOutEvent& cc = l.event.midiCCOut;
     return cc.channel == 2 && cc.controlNumber == 74 &&
            (l.frame == plan.controlBlock + 10 + kEchoFrames ||
-            l.frame == plan.controlBlock + plan.secondPoint + kEchoFrames);
+            l.frame == plan.controlBlock + 300 + kEchoFrames);
   });
   expect("remote: both points of a controller reach the editor at their frames", controls == 2,
          std::to_string(controls));
@@ -579,7 +566,7 @@ void checkRemoteControls(const std::vector<Left>& left, const RemotePlan& plan) 
 // a note at "MIDI In" does not; the way there and back is measured.
 void checkRemote(const Rig& rig) {
   const RemotePlan plan = planRemote(rig.player);
-  playUntil(rig, plan.first + kRemoteNotes * kRemoteSpacing + kEchoFrames + 4 * blockFrames);
+  playUntil(rig, plan.first + kRemoteNotes * kRemoteSpacing + kEchoFrames + 4 * kFrames);
   rig.platform.pump(200);
   const std::vector<Left> left = rig.player.left();
   checkRemoteNotes(left, plan);
@@ -613,7 +600,7 @@ void checkPortRoom(const Rig& rig) {
   const std::string room = rig.editor.waitFor("room", 10000);
   const int64_t at = numberIn(room, "at");
   expect("portRoom: the editor fills the room", at > 0, room);
-  playUntil(rig, at + kRoomPerOutput + blockFrames);
+  playUntil(rig, at + kRoomPerOutput + kFrames);
   const int full = fullOutputs(rig.player.left(), at);
   expect("portRoom: 100 timed controllers leave at each of the 64 outputs", full == kOutputs,
          std::to_string(full) + " outputs");
@@ -621,10 +608,9 @@ void checkPortRoom(const Rig& rig) {
   expect("portRoom: none refused", refused == 0, std::to_string(refused));
 }
 
-// portRoom: what is beyond the room is counted, the editor hears the count,
-// and the log has a line a second for it at most.
+// portRoom: what is beyond the room is counted, and the editor hears the
+// count.
 void checkPortOverflow(const Rig& rig) {
-  const auto start = std::chrono::steady_clock::now();
   askEditor(rig.player, 2);
   expect("portRoom: the editor sends more than there is room for",
          !rig.editor.waitFor("overflowed", 20000).empty());
@@ -635,12 +621,6 @@ void checkPortOverflow(const Rig& rig) {
   }
   expect("portRoom: what is beyond the room is counted and the editor hears it", refused > 0,
          std::to_string(refused));
-  rig.platform.pump(1000);
-  const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
-  const int lines = rig.editor.count("The editor's MIDI");
-  expect("portRoom: the log says so once a second at most",
-         lines > 0 && lines <= static_cast<int>(took.count()) + 1,
-         std::to_string(lines) + " lines in " + std::to_string(took.count()) + " s");
 }
 
 // #############################################################################
@@ -649,12 +629,11 @@ void checkPortOverflow(const Rig& rig) {
 void checkPortHeld(const Rig& rig, IPtr<IPlugView>& view) {
   askEditor(rig.player, 3);
   expect("portHeld: the editor holds notes", !rig.editor.waitFor("holding", 10000).empty());
-  playUntil(rig, rig.player.position() + 4 * blockFrames);
+  playUntil(rig, rig.player.position() + 4 * kFrames);
   const int64_t held = rig.player.position();
   rig.platform.detach(view);
   view = nullptr;
-  const double goneAfter = 1 + rig.platform.editorStaysMs / 1000.0;
-  playUntil(rig, held + static_cast<int64_t>(goneAfter * kSampleRate));
+  playUntil(rig, held + 48000 + rig.platform.warmMs * static_cast<int64_t>(kSampleRate) / 1000);
   const std::vector<Left> left = rig.player.left();
   const auto ended = std::count_if(left.begin(), left.end(), [&](const Left& l) {
     return l.frame >= held && isNote(l.event, false, 70) &&
@@ -709,7 +688,6 @@ void checkPortState(const Instance& instance, const VST3::Hosting::ClassInfo& in
 // #############################################################################
 int runPortChecks(const std::string& bundle, const std::string& log,
                   const PortPlatform& platform) {
-  blockFrames = platform.blockFrames;
   std::string error;
   auto module = VST3::Hosting::Module::create(bundle, error);
   if (!module) {

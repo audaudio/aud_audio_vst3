@@ -16,6 +16,9 @@
 // - a state saved by one instance reads back the same from a second one
 // - rendered in realtime mode at 128 frames, the longest block stays
 //   within the block's time
+// - with --graph the graph an editor changes, with --ports the MIDI outputs and
+//   the second MIDI input (aud_vst3_port_checks.hpp), with --stays an editor
+//   without a view (aud_vst3_stay_checks.hpp)
 //
 // Every preset's sound can go to WAV files (--wav <dir>), 32-bit float, to
 // listen to or to compare with the app. One JSON line per check goes to
@@ -39,16 +42,11 @@
 // whole s seconds the notes the plugin sends come back as tones at its input,
 // `kLoopFrames` later, so that an editor can record them.
 //
-// With --ports <log> it runs the checks of the MIDI outputs and the second
-// input alone (aud_vst3_port_checks.cpp), on the plugin of test/host/ports, at
-// blocks of --block n frames; --busy keeps the UI thread at work meanwhile.
-//
 //   aud_vst3_host <bundle.vst3> [--wav <dir>] [--presets n]
 //     [--realtime-seconds s] [--editor s [--snapshot <png>] [--click x,y]
 //     [--clicks n] [--click-pause s] [--cover] [--hold-surfaces
 //     [--hold-seconds s]] [--resize-steps n] [--kill-editor] [--reframe]
 //     [--occlude] [--loopback]]
-//   aud_vst3_host <bundle.vst3> --ports <log> [--block n] [--busy]
 
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
@@ -88,6 +86,7 @@
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 
 #include "aud_vst3_port_checks.hpp"
+#include "aud_vst3_stay_checks.hpp"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -860,6 +859,78 @@ void checkGraph(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
          "\"furthest\":" + std::to_string(furthest));
 }
 
+// A window for the view of the checks that both platforms share.
+class ViewWindow {
+ public:
+  ViewWindow() {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [NSApp finishLaunching];
+  }
+
+  bool attach(IPlugView* view) {
+    ViewRect size{};
+    view->getSize(&size);
+    window_ = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(0, 0, size.getWidth(), size.getHeight())
+                  styleMask:NSWindowStyleMaskTitled
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    window_.releasedWhenClosed = NO;
+    shown_ = view;
+    return view->attached((__bridge void*)window_.contentView, kPlatformTypeNSView) ==
+           kResultTrue;
+  }
+
+  void detach() {
+    if (shown_ != nullptr) shown_->removed();
+    shown_ = nullptr;
+    [window_ close];
+    window_ = nil;
+  }
+
+  static void pump(double seconds) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+  }
+
+ private:
+  NSWindow* window_ = nil;
+  IPlugView* shown_ = nullptr;
+};
+
+// The checks of aud_vst3_port_checks.hpp; the number of failures.
+int runPorts(const std::string& bundle, const std::string& log) {
+  ViewWindow window;
+  aud_vst3_test::PortPlatform platform;
+  platform.pump = [](int ms) { ViewWindow::pump(ms / 1000.0); };
+  platform.attach = [&](IPlugView* view) { return window.attach(view); };
+  platform.detach = [&](IPlugView*) { window.detach(); };
+  // kWarmSeconds of aud_vst3_editor.mm.
+  platform.warmMs = 10'000;
+  return aud_vst3_test::runPortChecks(bundle, log, platform);
+}
+
+// Runs `run`, one of the runs of aud_vst3_stay_checks.hpp. `log` is the file
+// AUD_VST3_LOG names.
+void runStays(VST3::Hosting::PluginFactory& factory, const VST3::UID& cid,
+              FUnknown* host, const std::string& log, void (*run)(const StayHost&)) {
+  ViewWindow window;
+  StayHost checks;
+  checks.factory = &factory;
+  checks.cid = cid;
+  checks.host = host;
+  checks.log = log;
+  checks.attach = [&](IPlugView* view) { return window.attach(view); };
+  checks.detach = [&] { window.detach(); };
+  checks.pump = ViewWindow::pump;
+  checks.becomeRealtime = becomeRealtime;
+  checks.isRunning = [](int64_t pid) {
+    return pid > 0 && kill(static_cast<pid_t>(pid), 0) == 0;
+  };
+  checks.report = report;
+  run(checks);
+}
+
 // The frame the plugin's view shows: the IOSurface its layer holds, nil
 // before the first frame.
 IOSurfaceRef shownSurface(NSWindow* window) {
@@ -1273,43 +1344,6 @@ void checkEditor(Instance& instance, double seconds, const std::string& snapshot
   [window close];
 }
 
-// The checks of the MIDI outputs and the second input on the plugin `bundle`,
-// whose editor prints into `log`, at `frames` per block; `busy` keeps the UI
-// thread at work most of the time, as a DAW may. The number of failures.
-int checkPorts(const std::string& bundle, const std::string& log, int frames, bool busy) {
-  [NSApplication sharedApplication];
-  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-  [NSApp finishLaunching];
-  // A window of a DAW, which nobody sees here.
-  NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1024, 640)
-                                                 styleMask:NSWindowStyleMaskTitled
-                                                   backing:NSBackingStoreBuffered
-                                                     defer:NO];
-  window.releasedWhenClosed = NO;
-  aud_vst3_test::PortPlatform platform;
-  platform.pump = [busy](int ms) {
-    const double end = nowSeconds() + ms / 1000.0;
-    do {
-      if (busy) std::this_thread::sleep_for(std::chrono::milliseconds(8));
-      const double wait = busy ? 0.002 : std::max(0.0, end - nowSeconds());
-      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:wait]];
-    } while (nowSeconds() < end);
-  };
-  // The process of the editors ends that long after the last view (kWarmSeconds).
-  platform.editorStaysMs = 10000;
-  platform.blockFrames = frames;
-  platform.attach = [window](IPlugView* view) {
-    return view->isPlatformTypeSupported(kPlatformTypeNSView) == kResultTrue &&
-           view->attached((__bridge void*)window.contentView, kPlatformTypeNSView) ==
-               kResultTrue;
-  };
-  platform.detach = [](IPlugView* view) { view->removed(); };
-  const int failed = aud_vst3_test::runPortChecks(bundle, log, platform);
-  [window close];
-  std::printf(failed == 0 ? "passed\n" : "%d failed\n", failed);
-  return failed;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1319,26 +1353,10 @@ int main(int argc, char** argv) {
                          "[--snapshot <png>] [--click x,y] [--clicks n] "
                          "[--click-pause s] [--cover] [--hold-surfaces "
                          "[--hold-seconds s]] [--resize-steps n] [--kill-editor] "
-                         "[--reframe] [--occlude]]\n"
-                         "       aud_vst3_host <bundle.vst3> --ports <log> [--block n] "
-                         "[--busy]\n");
+                         "[--reframe] [--occlude]]\n");
     return 2;
   }
   const std::string bundle = argv[1];
-  if (argc >= 4 && std::string(argv[2]) == "--ports") {
-    int frames = kBlock;
-    bool busy = false;
-    for (int i = 4; i < argc; ++i) {
-      const std::string arg = argv[i];
-      if (arg == "--block" && i + 1 < argc) frames = std::max(32, std::atoi(argv[++i]));
-      else if (arg == "--busy") busy = true;
-      else {
-        std::fprintf(stderr, "unknown option %s of --ports\n", arg.c_str());
-        return 2;
-      }
-    }
-    return checkPorts(bundle, argv[3], frames, busy) == 0 ? 0 : 1;
-  }
   std::string wavDir;
   int32 maxPresets = 1 << 30;
   double realtimeSeconds = 5;
@@ -1358,6 +1376,8 @@ int main(int argc, char** argv) {
   std::string fixtures;
   std::string newFixtures;
   std::string graphLog;
+  std::string staysLog;
+  void (*staysRun)(const StayHost&) = nullptr;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--wav" && i + 1 < argc) wavDir = argv[++i];
@@ -1377,6 +1397,11 @@ int main(int argc, char** argv) {
     else if (arg == "--loopback") loopback = true;
     else if (arg == "--fixtures" && i + 1 < argc) fixtures = argv[++i];
     else if (arg == "--graph" && i + 1 < argc) graphLog = argv[++i];
+    else if (arg == "--ports" && i + 1 < argc) return runPorts(argv[1], argv[++i]);
+    else if ((arg == "--stays" || arg == "--stays-hang") && i + 1 < argc) {
+      staysRun = arg == "--stays" ? checkStays : hangWithEditor;
+      staysLog = argv[++i];
+    }
     else if (arg == "--write-fixtures" && i + 1 < argc) newFixtures = argv[++i];
     else if (arg == "--click" && i + 1 < argc) {
       click = std::sscanf(argv[++i], "%lf,%lf", &clickX, &clickY) == 2;
@@ -1407,6 +1432,10 @@ int main(int argc, char** argv) {
   }
   IPtr<HostApplication> hostApplication = owned(new HostApplication());
   FUnknown* host = static_cast<IHostApplication*>(hostApplication.get());
+  if (staysRun != nullptr) {
+    runStays(factory, cid, host, staysLog, staysRun);
+    return failures == 0 ? 0 : 1;
+  }
   const double loadStart = nowSeconds();
   Instance a(factory, cid, host);
   report("load", a.valid(),

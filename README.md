@@ -134,9 +134,10 @@ Future<void> main() async {
   names version 4. Its temporary nodes (`isTemporary`) are in no project and do not
   mark the one of the DAW as changed; they go when the connection ends: with the
   view on Windows, with the editor process or the instance on macOS, where the
-  editor lives on without a view. `AudShellTransport` tells it tempo, beat and sample position
-  while its view is open; `AudShellMidi` takes such a position (`at`) and may go
-  to the DAW only (`hostOnly`).
+  editor lives on without a view, and for an editor that stays on both.
+  `AudShellTransport` tells it tempo, beat and sample position while its view is
+  open, and an editor that stays all the time; `AudShellMidi` takes such a position
+  (`at`) and may go to the DAW only (`hostOnly`).
 - From version 5, with `midiPorts` in `plugin.json`, the plugin has further
   event outputs behind "MIDI Out", from the start: `AudShellPortNames` names
   them, the DAW hears of a change once (`kIoTitlesChanged`), the state keeps the
@@ -144,7 +145,11 @@ Future<void> main() async {
   second event input, auxiliary, and a second set of hidden controller
   parameters for it: its notes and controllers reach the editor as
   `AudShellRemoteMidi`, never the graph. `AudShellMidiStatus` tells what was
-  refused, late or lost. Such an instance reports an infinite tail.
+  refused, late or lost. Such an instance reports an infinite tail. What the
+  event list of the DAW has no room for leaves with the next block.
+- From version 6, with `"editorLifetime": "instance"` in `plugin.json`, the
+  editor stays without a view: `editorStays` of the welcome says so, and it
+  answers `AudShellHide` with `AudShellHidden` once it has left the window.
 - Every message names the plugin `instance` it belongs to;
   `AudShellMessage.fromJson` reads what `toJson` writes.
 - `AudShellCodec.encode(message)` frames a message: a 4-byte little-endian
@@ -166,8 +171,10 @@ Future<void> main() async {
   `AudShellClient.connect` there.
 - Without `editor` in `plugin.json` the plugin shows the DAW's generic
   view
-- The test host (`host.js`) except for `--ports`, the RealtimeSanitizer and
-  `--editor` are macOS only
+- The test host (`host.js`), the RealtimeSanitizer and `--editor` are
+  macOS only; on Windows `host.js` runs `--ports` and `--stays` alone
+- A DAW hears of controllers at the second MIDI input through `IMidiMapping`;
+  `IMidiMapping2` is not answered
 
 ## Documentation
 
@@ -231,9 +238,13 @@ Future<void> main() async {
   on the plugin of `test/host/ports`, 64 outputs and a second input, whose
   editor `test/host/port_editor.dart` names the outputs, plays at them and
   answers the second input: names, events at their output and frame, the room,
-  the counts, held notes, the state and the way of the second input. On a Mac
-  `--block n` takes the frames of a block, and `--busy` keeps the UI thread at
-  work.
+  the counts, held notes, the state and the way of the second input.
+- `host.js --stays` runs those of `test/host/aud_vst3_stay_checks.cpp` on the same
+  plugin with an editor that stays, `test/host/stay_editor.dart`: it starts
+  without a view for a project that has its graph, plays on while views come and
+  go, comes back after a crash and ends with the instance and with the host. They
+  also measure the way of the second input while the UI thread is busy, and fill
+  the event list of the DAW.
 - `trial.js` builds the test instrument of `test/trial` with many outputs and
   inputs, and the bus check host; `--check` runs it, `--install` installs it
   for a look in a DAW (`test/trial/README.md`).
@@ -252,6 +263,13 @@ Future<void> main() async {
   0.1 s, and ends the notes the editor holds when the editor ends. Plugin
   and editor log visibility changes, late frames and stalls to the unified
   log; `AUD_VST3_LOG=<file>` collects their lines in a test.
+- An editor that stays belongs to its instance and not to a view. It starts with
+  the first view, or with `setActive` when the state holds a graph an editor made,
+  and ends with `terminate`. On Windows a view that goes waits 300 ms at most until
+  the editor has left its window (`hide`, `hidden`). A state the DAW restores
+  brings it a new welcome. What both platforms say and hear is in
+  `src/aud_vst3_protocol.cpp`; the MIDI of the second input goes past the UI
+  thread of the DAW.
 - Windows (ticket 38, decisions plugin-008 and plugin-009): the bundle is
   an x86-64 DLL in `Contents\x86_64-win`, built by the clang++ of Visual
   Studio against the static C++ runtime; it exports only `GetPluginFactory`,
@@ -260,16 +278,17 @@ Future<void> main() async {
   finds content and editor through `containing-folder:<path>` of
   `plugin.json`. The editor is an executable (`editor`:
   `containing-folder:<exe>`) the plugin starts with `--plugin-editor
-  --socket <path> --token <hex> --instance <n> --parent <window>` for every
-  open view, in a job object: it makes its Flutter view a child of the
-  plugin's window and talks over a Unix domain socket in `%TEMP%`
+  --socket <path> --token <hex> --instance <n> --parent <window>` for an
+  instance with an open view, or with `--parent 0` for one that stays, in a job
+  object: it makes its Flutter view a child of the plugin's window and talks over
+  a Unix domain socket in `%TEMP%`
   (`src/aud_vst3_editor_win.cpp`). The logs go to the debugger's output
   (`OutputDebugString`).
 
 ## Status
 
 Before 1.0 - the API may change between minor versions. The shell
-protocol is at version 5.
+protocol is at version 6.
 
 ## Contributing
 
@@ -309,8 +328,7 @@ of Visual Studio (component "C++ Clang compiler for Windows");
 `build-plugin.js --install` copies the bundle into
 `%LOCALAPPDATA%\Programs\Common\VST3`, which REAPER and Cubase scan.
 `build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
-`trial.js`, `vendor-vst3sdk.js` and, of the test host, `host.js --ports` run
-there.
+`trial.js`, `host.js --ports`, `host.js --stays` and `vendor-vst3sdk.js` run there.
 
 ## License
 

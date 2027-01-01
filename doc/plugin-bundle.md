@@ -65,8 +65,8 @@ bundle, without `Info.plist`, `PkgInfo` and `Helpers`:
   //   app:<bundle id>:<path> inside the installed app with that id (macOS)
   //   bundle:<path>          inside the plugin's own bundle
   "content": [
-    "containing-app:Contents/Resources/content/sfz",
-    "app:com.example.app:Contents/Resources/content/sfz"
+    "containing-app:Contents/Resources/sounds",
+    "app:com.example.app:Contents/Resources/sounds"
   ],
   // The voice budget of aud_dsp_sampler for the process; 0 lifts it.
   "voiceBudget": 0,
@@ -87,6 +87,14 @@ bundle, without `Info.plist`, `PkgInfo` and `Helpers`:
   // On Windows the editor's executable as a location like those of
   // `content`, e.g. "containing-folder:example.exe".
   "editor": "Example Editor.app",
+  // The event outputs behind "MIDI Out", and the name of a second event input
+  // for the editor (doc/plugin-config.md of aud_audio_plugin). A DAW lists each
+  // output as the input of a track.
+  "midiPorts": 64,
+  "remoteInput": "Example Remote",
+  // "instance" keeps the editor without a view: a plugin that makes its notes in
+  // its editor plays with a closed window. "view" is the default.
+  "editorLifetime": "view",
   // The app group the sandboxed editor is signed with: the plugin names
   // the Mach port of the editor's frames with it as prefix, the only names
   // a sandboxed process may look up.
@@ -104,11 +112,11 @@ bundle, without `Info.plist`, `PkgInfo` and `Helpers`:
 {
   "schema": 1,
   // The preset a new instance plays.
-  "default": "AUD007871_Welcome_Combi",
+  "default": "warm_piano",
   "presets": [
     {
-      "id": "AUD007871_Welcome_Combi",
-      "name": "Welcome Combi",
+      "id": "warm_piano",
+      "name": "Warm Piano",
       // A node preset (aud_node_preset.schema.json of aud_audio_core) per
       // node the preset sets, applied with aud_host_apply_preset; every
       // preset names the same nodes, so that a change replaces all of a
@@ -149,7 +157,7 @@ different nodes per MIDI channel connects the graph to an
 - **Parameters.** "Preset", the listed graph parameters and the controls;
   a preset sets its values, and the DAW hears that they changed. A control
   sends its control change only when it moves: until then the values the
-  preset sets hold, e.g. the start values of a combi's scripts; `default`
+  preset sets hold, e.g. the start values of a preset's scripts; `default`
   is where the DAW shows it.
 - **State.** JSON with the preset id, the parameter values, the values of
   the controls that moved and the settings the editor sent last

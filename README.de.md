@@ -148,18 +148,15 @@ Future<void> main() async {
   Begrüßung Version 4 nennt. Seine vorübergehenden Knoten (`isTemporary`) stehen in
   keinem Projekt und melden das der DAW nicht als geändert; sie gehen, wenn die
   Verbindung endet: unter Windows mit der Ansicht, unter macOS, wo der Editor ohne
-  Ansicht weiterlebt, mit seinem Prozess oder der Instanz. `AudShellTransport` nennt ihm Tempo, Beat und
-  Sample-Position, solange seine Ansicht offen ist; `AudShellMidi` nimmt eine
-  solche Position (`at`) und geht mit `hostOnly` nur an die DAW.
-- Ab Version 5 hat das Plugin mit `midiPorts` in `plugin.json` von Anfang an
-  weitere Event-Ausgänge hinter "MIDI Out": `AudShellPortNames` benennt sie, die
-  DAW erfährt eine Änderung einmal (`kIoTitlesChanged`), der Zustand behält die
-  Namen, und `AudShellMidi.port` spielt an einem von ihnen. Mit `remoteInput`
-  kommt ein zweiter Event-Eingang als Hilfsbus dazu und ein zweiter Satz
-  versteckter Controller-Parameter für ihn: Seine Noten und Controller erreichen
-  den Editor als `AudShellRemoteMidi`, nie den Graphen. `AudShellMidiStatus`
-  nennt, was abgelehnt wurde, zu spät kam oder verloren ging. Eine solche Instanz
-  meldet einen Ausklang ohne Ende.
+  Ansicht weiterlebt, mit seinem Prozess oder der Instanz, ebenso auf beiden bei
+  einem Editor, der bleibt. `AudShellTransport` nennt ihm Tempo, Beat und
+  Sample-Position, solange seine Ansicht offen ist, und einem Editor, der bleibt, die
+  ganze Zeit; `AudShellMidi` nimmt eine solche Position (`at`) und geht mit `hostOnly`
+  nur an die DAW.
+- Die MIDI-Ports, sobald die Begrüßung sie nennt (`midiPorts`, `hasRemoteInput`):
+  `AudShellPortNames` benennt die weiteren Ausgänge, `AudShellMidi.port` spielt
+  einen, `AudShellRemoteMidi` bringt den zweiten Eingang, `AudShellMidiStatus`
+  zählt, was verloren ging.
 
 ## Grenzen
 
@@ -171,8 +168,11 @@ Future<void> main() async {
   mit `AudShellClient.connect`.
 - Ohne `editor` in `plugin.json` zeigt das Plugin die generische View der
   DAW
-- Den Test-Host (`host.js`) bis auf `--ports`, den RealtimeSanitizer und
-  `--editor` gibt es nur unter macOS
+- Den Test-Host (`host.js`), den RealtimeSanitizer und `--editor` gibt es
+  nur unter macOS; unter Windows kann `host.js` nur `--ports` und
+  `--stays`
+- Eine DAW fragt über `IMidiMapping` nach den Controllern des zweiten
+  MIDI-Eingangs; `IMidiMapping2` wird nicht beantwortet
 
 ## Dokumentation
 
@@ -266,22 +266,36 @@ Future<void> main() async {
   bis die DAW ihn einschaltet; die meisten DAWs zeigen ihn als Sidechain.
 - `host.js --graph` prüft beides mit einem Editor, der den Graphen ändert, während
   Blöcke von 128 Frames in Echtzeit laufen.
-- `host.js --ports` startet die Prüfungen aus
-  `test/host/aud_vst3_port_checks.cpp` auf dem Plugin von `test/host/ports`, 64
-  Ausgänge und ein zweiter Eingang, dessen Editor `test/host/port_editor.dart` die
-  Ausgänge benennt, an ihnen spielt und dem zweiten Eingang antwortet: Namen,
-  Ereignisse an ihrem Ausgang und Frame, der Platz, die Zähler, gehaltene Noten,
-  der Zustand und der Weg des zweiten Eingangs. Auf einem Mac nimmt `--block n`
-  die Frames eines Blocks, und `--busy` hält den UI-Thread beschäftigt.
-- `trial.js` baut das Testinstrument aus `test/trial` mit vielen Ausgängen und
-  Eingängen und den Host, der seine Busse prüft; `--check` startet ihn,
-  `--install` installiert das Instrument für einen Blick in einer DAW
-  (`test/trial/README.md`).
+- Die MIDI-Ports: Mit `midiPorts` in `plugin.json` gibt es so viele Event-Ausgänge
+  hinter „MIDI Out“, die der Editor benennt und einzeln spielt; die DAW hört
+  `kIoTitlesChanged` einmal je Änderung, und der Zustand behält die Namen. Mit
+  `remoteInput` gibt es einen zweiten Event-Eingang unter diesem Namen, dessen
+  Noten, Controller, Druck und Pitchbend mit ihrer Sample-Position an den Editor
+  gehen und nicht in den Graphen; seine Controller sind bis zu 2.080 weitere
+  versteckte Parameter. Mit beidem ist das Ausklingen unendlich, damit eine DAW eine
+  stille Instanz weiter verarbeitet. Was in der Event-Liste der DAW keinen Platz
+  hat, geht mit dem nächsten Block hinaus.
+- `host.js --ports` startet das Plugin aus `test/host/ports`: Sein Editor benennt 64
+  Ausgänge, spielt sie zu ihren Frames und beantwortet den zweiten Eingang; beide
+  Plattformen prüfen dasselbe (`test/host/aud_vst3_port_checks.hpp`).
+- Ein Editor, der bleibt (`"editorLifetime": "instance"`): Er gehört seiner Instanz
+  und keiner Ansicht. Er startet mit der ersten Ansicht oder mit `setActive`, wenn der
+  Zustand einen Graphen eines Editors enthält, und endet mit `terminate`. Unter Windows
+  wartet eine Ansicht, die geht, höchstens 300 ms, bis der Editor ihr Fenster verlassen
+  hat (`hide`, `hidden`). Ein Zustand, den die DAW zurückholt, bringt ihm eine neue
+  Begrüßung. `host.js --stays` prüft es (`test/host/aud_vst3_stay_checks.hpp`),
+  misst den Weg vom zweiten Eingang zum Editor und zurück, auch während der
+  UI-Thread beschäftigt ist, und füllt die Event-Liste der DAW.
+- Das Versuchs-Plugin (`test/trial`, `scripts/trial.js`): kein Teil der Shell,
+  sondern ein Plugin, das in `AudPortTrial.log` im Home-Ordner aufschreibt, was
+  eine DAW mit 64 MIDI-Ausgängen, zwei weiteren MIDI-Eingängen und bis zu 64
+  Audio-Eingängen tut. Seine Schalter sind Parameter in der generischen View der
+  DAW (`test/trial/README.md`).
 
 ## Status
 
 Vor 1.0 - die API kann sich zwischen Minor-Versionen ändern. Das
-Shell-Protokoll steht bei Version 5.
+Shell-Protokoll steht bei Version 6.
 
 ## Mitwirken
 
@@ -314,7 +328,9 @@ die Unit-Tests des nativen Codes in `test/native`. `reaper-test.js` testet
 ein installiertes Plugin in REAPER: gefunden, offline mit Presets
 gerendert (`--render 0,13,27 --presets 28`), live gespielt, sein Preset
 mit dem Projekt wiederhergestellt, sein Editor gezeigt und aufgenommen
-(`--plugin <name>`, `--show-editor s`). `vendor-vst3sdk.js` übernimmt die
+(`--plugin <name>`, `--show-editor s`). `trial.js` baut das Versuchs-Plugin,
+prüft mit `--check` seine MIDI-Busse und kopiert es mit `--install` in den
+VST3-Ordner. `vendor-vst3sdk.js` übernimmt die
 Teilmenge des VST3 SDK nach `src/third_party/vst3sdk` und schreibt
 `src/third_party/NOTICES.md`.
 
@@ -323,8 +339,7 @@ LLVM von Visual Studio (Komponente „C++-Clang-Compiler für Windows");
 `build-plugin.js --install` kopiert das Bundle nach
 `%LOCALAPPDATA%\Programs\Common\VST3`, das REAPER und Cubase durchsuchen.
 `build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
-`trial.js`, `vendor-vst3sdk.js` und vom Test-Host `host.js --ports` laufen
-dort.
+`trial.js`, `host.js --ports`, `host.js --stays` und `vendor-vst3sdk.js` laufen dort.
 
 ## Lizenz
 
