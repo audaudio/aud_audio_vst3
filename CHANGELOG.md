@@ -1,14 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 - 2027-01-01
 
 ### Changed
 
 - Show the default port names with two digits
-
-Check the first and the last default name of the MIDI outputs with the test host
-Name the outputs of the trial plugin &quot;Port 01&quot; to &quot;Port 64&quot;
-Describe the names and their check in a post
 
 ## 1.4.0 - 2027-01-01
 
@@ -121,7 +117,6 @@ Describe the names and their check in a post
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.4.0 - 2026-10-26
 
@@ -249,7 +244,6 @@ Describe the names and their check in a post
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
-
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -298,7 +292,6 @@ Describe the names and their check in a post
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
-
 
 ## 0.0.2 - 2026-10-08
 
