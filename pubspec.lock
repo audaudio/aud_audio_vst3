@@ -54,10 +54,12 @@ packages:
   aud_audio_plugin:
     dependency: "direct main"
     description:
-      path: "../aud_audio_plugin"
-      relative: true
-    source: path
-    version: "1.7.0"
+      path: "."
+      resolved-ref: "444a45ac70f05b9ab6335a9e300b54579f8a445c"
+      tag-pattern: "{{version}}"
+      url: "git@github.com:audaudio/aud_audio_plugin.git"
+    source: git
+    version: "1.8.0"
   aud_midi_standard:
     dependency: transitive
     description:
