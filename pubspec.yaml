@@ -26,6 +26,13 @@ dependencies:
       tag_pattern: "{{version}}"
     version: ^1.7.0
 dev_dependencies:
+  # The recorder of the plugin in test/host/inputs, compiled by the recipe of
+  # aud_audio_plugin, and the reader of what it wrote.
+  aud_audio_file:
+    git:
+      url: git@github.com:audaudio/aud_audio_file.git
+      tag_pattern: "{{version}}"
+    version: ^1.2.3
   dna_audanika: ^0.1.1
   flutter_lints: ^6.0.0
   test: ^1.33.0

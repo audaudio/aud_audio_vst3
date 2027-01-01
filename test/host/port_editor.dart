@@ -63,11 +63,14 @@ Future<void> _play(AudShellClient client, int instance) async {
     'midiPorts': outputs,
     'mergesSources': welcome.mergesSources,
     'hasRemoteInput': welcome.hasRemoteInput,
+    'audioInputs': welcome.audioInputs,
   });
 
   // The second input: each message back at once and at its frame.
   var refused = 0;
   messages.listen((message) {
+    // The plugin has no audio input: the host looks that this never comes.
+    if (message is AudShellAudioInputs) _report('inputs', {'on': message.on});
     if (message is AudShellMidiStatus) {
       refused = message.refused;
       _report('status', {

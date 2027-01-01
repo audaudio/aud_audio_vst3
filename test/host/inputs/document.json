@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "name": "aud_audio_vst3 inputs test",
+  "inputChannels": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+  "outputChannels": [2],
+  "nodes": [
+    {
+      "id": "low",
+      "type": "aud.graph.mixer",
+      "inputChannels": [2, 2, 2, 2, 2, 2, 2, 2],
+      "outputChannels": [2],
+      "preset": {
+        "schema": 1,
+        "type": "aud.graph.mixer",
+        "params": {
+          "gain0": 0.0625,
+          "gain1": 0.125,
+          "gain2": 0.1875,
+          "gain3": 0.25,
+          "gain4": 0.3125,
+          "gain5": 0.375,
+          "gain6": 0.4375,
+          "gain7": 0.5
+        }
+      }
+    },
+    {
+      "id": "high",
+      "type": "aud.graph.mixer",
+      "inputChannels": [2, 2, 2, 2, 2, 2, 2, 2],
+      "outputChannels": [2],
+      "preset": {
+        "schema": 1,
+        "type": "aud.graph.mixer",
+        "params": {
+          "gain0": 0.5625,
+          "gain1": 0.625,
+          "gain2": 0.6875,
+          "gain3": 0.75,
+          "gain4": 0.8125,
+          "gain5": 0.875,
+          "gain6": 0.9375,
+          "gain7": 1.0
+        }
+      }
+    }
+  ],
+  "connections": [
+    { "from": "graph", "fromBus": 0, "to": "low", "toBus": 0 },
+    { "from": "graph", "fromBus": 1, "to": "low", "toBus": 1 },
+    { "from": "graph", "fromBus": 2, "to": "low", "toBus": 2 },
+    { "from": "graph", "fromBus": 3, "to": "low", "toBus": 3 },
+    { "from": "graph", "fromBus": 4, "to": "low", "toBus": 4 },
+    { "from": "graph", "fromBus": 5, "to": "low", "toBus": 5 },
+    { "from": "graph", "fromBus": 6, "to": "low", "toBus": 6 },
+    { "from": "graph", "fromBus": 7, "to": "low", "toBus": 7 },
+    { "from": "low", "to": "graph" },
+    { "from": "graph", "fromBus": 8, "to": "high", "toBus": 0 },
+    { "from": "graph", "fromBus": 9, "to": "high", "toBus": 1 },
+    { "from": "graph", "fromBus": 10, "to": "high", "toBus": 2 },
+    { "from": "graph", "fromBus": 11, "to": "high", "toBus": 3 },
+    { "from": "graph", "fromBus": 12, "to": "high", "toBus": 4 },
+    { "from": "graph", "fromBus": 13, "to": "high", "toBus": 5 },
+    { "from": "graph", "fromBus": 14, "to": "high", "toBus": 6 },
+    { "from": "graph", "fromBus": 15, "to": "high", "toBus": 7 },
+    { "from": "high", "to": "graph" }
+  ]
+}

@@ -11,8 +11,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
-#include <fstream>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -54,17 +52,8 @@ constexpr int64_t kRemoteSpacing = 1200;
 constexpr uint32 kMidiParamBase = 0x7E000000u;
 constexpr uint32 kMidiParamsPerBus = 16 * 130;
 
-int failures = 0;
-
 HostApplication host;
 Handler handler;
-
-void expect(const std::string& what, bool ok, const std::string& detail = {}) {
-  std::printf("%s %s%s%s\n", ok ? "ok  " : "FAIL", what.c_str(),
-              detail.empty() ? "" : ": ", detail.c_str());
-  std::fflush(stdout);
-  if (!ok) ++failures;
-}
 
 uint32 midiParamId(uint32 bus, uint32 channel, uint32 controller) {
   return kMidiParamBase + bus * kMidiParamsPerBus + channel * 130 + controller;
@@ -235,73 +224,13 @@ class Player {
 };
 
 // #############################################################################
-// The lines the test editor printed into the log.
-class EditorLog {
- public:
-  EditorLog(std::string path, const PortPlatform& platform)
-      : path_(std::move(path)), platform_(platform) {}
-
-  // The last line of `step`, waiting `ms` at most while the UI thread runs;
-  // empty when it does not come.
-  std::string waitFor(const std::string& step, int ms, size_t nth = 1) {
-    const std::string key = "{\"editor\":\"" + step + "\"";
-    for (int waited = 0; waited <= ms; waited += 20) {
-      std::ifstream file(path_, std::ios::binary);
-      std::string line;
-      size_t found = 0;
-      std::string last;
-      while (std::getline(file, line)) {
-        if (line.rfind(key, 0) == 0) {
-          ++found;
-          last = line;
-        }
-        if (line.rfind("{\"editor\":\"failed\"", 0) == 0 && !failedSeen_) {
-          failedSeen_ = true;
-          expect("the editor runs", false, line);
-        }
-      }
-      if (found >= nth) return last;
-      platform_.pump(20);
-    }
-    return {};
-  }
-
-  // Every line of `step`.
-  std::vector<std::string> all(const std::string& step) {
-    const std::string key = "{\"editor\":\"" + step + "\"";
-    std::ifstream file(path_, std::ios::binary);
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(file, line)) {
-      if (line.rfind(key, 0) == 0) lines.push_back(line);
-    }
-    return lines;
-  }
-
- private:
-  std::string path_;
-  const PortPlatform& platform_;
-  bool failedSeen_ = false;
-};
-
-// #############################################################################
 // What the checks with the editor share.
 struct Rig {
   Instance& instance;
   Player& player;
   EditorLog& editor;
-  const PortPlatform& platform;
+  const CheckPlatform& platform;
 };
-
-// The number after "key": in a line of the editor; -1 without.
-long long numberIn(const std::string& line, const std::string& key) {
-  const size_t at = line.find("\"" + key + "\":");
-  if (at == std::string::npos) return -1;
-  const std::string rest = line.substr(at + key.size() + 3);
-  if (rest.rfind("true", 0) == 0) return 1;
-  if (rest.rfind("false", 0) == 0) return 0;
-  return std::atoll(rest.c_str());
-}
 
 // The refused messages of the last status the editor heard; 0 before one.
 long long lastRefused(EditorLog& editor) {
@@ -359,15 +288,6 @@ void askEditor(Player& player, int step) {
   planParam(player, player.position(), midiParamId(1, 15, 3), step / 127.0);
 }
 
-std::string list(const std::vector<std::string>& names) {
-  std::string out;
-  for (size_t i = 0; i < names.size(); ++i) {
-    if (i < 3 || i + 1 == names.size()) out += (out.empty() ? "" : ", ") + names[i];
-    else if (i == 3) out += ", ...";
-  }
-  return out;
-}
-
 // #############################################################################
 // ports: 65 event outputs and two event inputs under their names; false when
 // they are not there to check the rest.
@@ -396,7 +316,8 @@ bool checkWelcome(EditorLog& editor) {
   expect("the editor starts and hears of 64 outputs and a second input",
          numberIn(welcome, "midiPorts") == kOutputs &&
              numberIn(welcome, "mergesSources") == 1 &&
-             numberIn(welcome, "hasRemoteInput") == 1 && numberIn(welcome, "version") >= 5,
+             numberIn(welcome, "hasRemoteInput") == 1 &&
+             numberIn(welcome, "audioInputs") == 0 && numberIn(welcome, "version") >= 5,
          welcome);
   return !welcome.empty();
 }
@@ -703,6 +624,9 @@ bool checkWithEditor(const Rig& rig) {
   checkPortRoom(rig);
   checkPortOverflow(rig);
   checkPortHeld(rig, view);
+  expect("the editor of a plugin without audio inputs hears of none",
+         rig.instance.component->getBusCount(kAudio, kInput) == 0 &&
+             rig.editor.all("inputs").empty());
   return true;
 }
 
@@ -710,7 +634,7 @@ bool checkWithEditor(const Rig& rig) {
 // portState: a state of `instance` keeps the names for a new instance of
 // `info` without an editor.
 void checkPortState(const Instance& instance, const VST3::Hosting::ClassInfo& info,
-                    const VST3::Hosting::PluginFactory& factory, const PortPlatform& platform) {
+                    const VST3::Hosting::PluginFactory& factory, const CheckPlatform& platform) {
   MemoryStream stream;
   instance.component->getState(&stream);
   stream.seek(0, IBStream::kIBSeekSet, nullptr);
@@ -728,7 +652,7 @@ void checkPortState(const Instance& instance, const VST3::Hosting::ClassInfo& in
 
 // #############################################################################
 int runPortChecks(const std::string& bundle, const std::string& log,
-                  const PortPlatform& platform) {
+                  const CheckPlatform& platform) {
   std::string error;
   auto module = VST3::Hosting::Module::create(bundle, error);
   if (!module) {
@@ -743,7 +667,7 @@ int runPortChecks(const std::string& bundle, const std::string& log,
     return 100;
   }
   Instance instance(*chosen, factory, &host, &handler);
-  if (!checkPorts(instance)) return failures;
+  if (!checkPorts(instance)) return checkFailures;
   Player player(instance);
   gateOscillator(player);
   player.start();
@@ -751,7 +675,7 @@ int runPortChecks(const std::string& bundle, const std::string& log,
   const bool ran = checkWithEditor(Rig{instance, player, editor, platform});
   player.stop();
   if (ran) checkPortState(instance, *chosen, factory, platform);
-  return failures;
+  return checkFailures;
 }
 
 }  // namespace aud_vst3_test

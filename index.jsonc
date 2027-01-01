@@ -10,18 +10,20 @@
   "domain": [
     "VST3 shell over the headless host (S18) on the shared core of aud_audio_plugin: presets as program list, parameters, IMidiMapping, DAW transport, state, symbol hygiene",
     "Flutter editor out of process: shell protocol over an inherited socket, shared IOSurfaces, forwarded input, MIDI to the DAW (plugin-003, plugin-007)",
-    "Editor that changes the graph of its instance while the DAW plays; the edited graph in the state (header version 3), auxiliary input, transport and timed MIDI for the editor; its temporary nodes do not mark the project as changed",
-    "Further MIDI outputs from midiPorts, named by the editor and kept in the state (kIoTitlesChanged), editor MIDI at the output it names, one note for a tone of several sources (mergesSources, portRetrigger); a second event input with its own hidden controller parameters that reaches the editor, not the graph; shell protocol version 6; test instrument with many ports and a bus check host",
+    "Editor that changes the graph of its instance while the DAW plays; the edited graph in the state (header version 3), transport and timed MIDI for the editor; its temporary nodes do not mark the project as changed",
+    "Further MIDI outputs from midiPorts, named by the editor and kept in the state (kIoTitlesChanged), editor MIDI at the output it names, one note for a tone of several sources (mergesSources, portRetrigger); a second event input with its own hidden controller parameters that reaches the editor, not the graph; shell protocol version 7; test instrument with many ports and a bus check host",
+    "Audio inputs from inputs of plugin.json: up to sixteen auxiliary stereo buses as the input buses of the graph, silence while they are off, the editor hears which are on (audioInputs), projects with fewer inputs",
     "Editor that stays with its instance without a view, on macOS and Windows (editorLifetime)",
     "Editor in a DAW: no pause on occlusion, geometry without onSize, surfaces kept in use replaced, notes of an ended editor released",
     "Windows (ticket 38): a DLL with the static runtime, junction and containing-folder locations, the editor as a child window of another process over a Unix domain socket (plugin-008, plugin-009)",
-    "Vendored VST3 SDK 3.8.1 subset for macOS and Windows; Node build, validator, test host with editor checks, checks of the ports and of an editor that stays with test editors and a Windows test host (host.js --ports, --stays), REAPER script"
+    "Vendored VST3 SDK 3.8.1 subset for macOS and Windows; Node build, validator, test host with editor checks, checks of the ports, of the audio inputs and of an editor that stays with test editors and a Windows test host (host.js --ports, --inputs, --stays), REAPER script"
   ],
   "interfaces": {
     "uses": {
       "aud_audio_plugin": "package dependency; the engine, settings, state, transport, MIDI events, content lookup, the build of core, graph and node packages, the shell protocol's messages (plugin-010)",
       "aud_audio_graph": "package dependency; the headless host in C",
-      "aud_audio_core": "package dependency; AudCommand, the SPSC ring"
+      "aud_audio_core": "package dependency; AudCommand, the SPSC ring",
+      "aud_audio_file": "dev dependency; the recorder in the test plugin with audio inputs, the reader of what it wrote"
     },
     "usedBy": {}
   }

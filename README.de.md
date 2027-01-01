@@ -160,6 +160,10 @@ Future<void> main() async {
 - Spielen mehrere Quellen eines Editors einen dieser Ausgänge, nennt
   `AudShellMidi.source` sie (`mergesSources` der Begrüßung): Ein Ton, den zwei von
   ihnen spielen, ist dann auf der Spur eine Note.
+- Ab Version 7 nennt die Begrüßung die Audio-Eingänge des Plugins und die, welche die
+  DAW eingeschaltet hat (`audioInputs`, `audioInputsOn`); `AudShellAudioInputs` folgt,
+  wenn sich das ändert, höchstens zehnmal in der Sekunde. Eine DAW schaltet oft alle
+  auf einmal, „an“ sagt also nicht, dass etwas dorthin geleitet ist.
 
 ## Grenzen
 
@@ -172,8 +176,13 @@ Future<void> main() async {
 - Ohne `editor` in `plugin.json` zeigt das Plugin die generische View der
   DAW
 - Den Test-Host (`host.js`), den RealtimeSanitizer und `--editor` gibt es
-  nur unter macOS; unter Windows kann `host.js` nur `--ports` und
+  nur unter macOS; unter Windows kann `host.js` nur `--ports`, `--inputs` und
   `--stays`
+- Was eine DAW an einen Audio-Eingang schickt, den sie nicht eingeschaltet hat, ist
+  nicht zu hören: Ein Plugin verarbeitet nur eingeschaltete Busse, so sagt es das SDK.
+  Versionen vor 1.6.0 nahmen es an
+- Ein Projekt, das mit mehr Audio-Eingängen gespeichert wurde, als das Plugin hat, etwa
+  von einer neueren Version, spielt den Graphen des Plugins und behält seinen eigenen
 - Eine DAW fragt über `IMidiMapping` nach den Controllern des zweiten
   MIDI-Eingangs; `IMidiMapping2` wird nicht beantwortet
 
@@ -265,9 +274,20 @@ Future<void> main() async {
   Kontroll-Thread, während die DAW spielt. Danach hält der Zustand das Dokument
   und trägt die Kopf-Version 3, die Plugins vor 1.1.0 ablehnen; jeder andere
   Zustand öffnet dort wie bisher.
-- Der Eingang: Mit `inputs` 1 in `plugin.json` gibt es einen Stereo-Hilfsbus, aus,
-  bis die DAW ihn einschaltet; die meisten DAWs zeigen ihn als Sidechain.
-- `host.js --graph` prüft beides mit einem Editor, der den Graphen ändert, während
+- Die Eingänge: `inputs` in `plugin.json` gibt dem Plugin bis zu sechzehn
+  Stereo-Hilfsbusse, „Input 01“ bis „Input 16“, oder „Input“, wenn es nur einer ist. Sie
+  sind aus, bis die DAW sie einschaltet, und jeder ist der Eingangsbus des Graphen mit
+  derselben Nummer; die meisten DAWs zeigen sie als Sidechains. Ein Eingang, der aus ist,
+  keine Puffer hat oder den die DAW weglässt, ist Stille. Ein Projekt, das mit weniger
+  Eingängen gespeichert wurde, lädt, und seine Eingänge sind die ersten.
+- `host.js --inputs` startet das Plugin aus `test/host/inputs` mit sechzehn
+  Audio-Eingängen und ebenso vielen MIDI-Ausgängen: Ein Ton an jedem Eingang kommt aus
+  seinem Bus und aus keinem anderen, nur was an ist, ist zu hören, und der Editor
+  erfährt, was die DAW geschaltet hat. Eine Note an Ausgang k kommt als Ton an Eingang k
+  zurück, wo ihn zwei Rekorder aufnehmen; die Dateien werden wieder gelesen. Danach lädt
+  das Plugin aus `test/host/graph` ein Projekt der Version 1.5.0, mit einem Eingang und
+  mit sechzehn. `host.js --write-project` speichert ein solches Projekt.
+- `host.js --graph` prüft den geänderten Graphen und den einen Eingang mit einem Editor, der den Graphen ändert, während
   Blöcke von 128 Frames in Echtzeit laufen.
 - Die MIDI-Ports: Mit `midiPorts` in `plugin.json` gibt es so viele Event-Ausgänge
   hinter „MIDI Out“, die der Editor benennt und einzeln spielt; die DAW hört
@@ -298,7 +318,7 @@ Future<void> main() async {
 ## Status
 
 Vor 1.0 - die API kann sich zwischen Minor-Versionen ändern. Das
-Shell-Protokoll steht bei Version 6.
+Shell-Protokoll steht bei Version 7.
 
 ## Mitwirken
 
@@ -342,7 +362,8 @@ LLVM von Visual Studio (Komponente „C++-Clang-Compiler für Windows");
 `build-plugin.js --install` kopiert das Bundle nach
 `%LOCALAPPDATA%\Programs\Common\VST3`, das REAPER und Cubase durchsuchen.
 `build-plugin.js`, `validate.js`, `test-native.js`, `reaper-test.js`,
-`trial.js`, `host.js --ports`, `host.js --stays` und `vendor-vst3sdk.js` laufen dort.
+`trial.js`, `host.js --ports`, `host.js --inputs`, `host.js --stays` und
+`vendor-vst3sdk.js` laufen dort.
 
 ## Lizenz
 

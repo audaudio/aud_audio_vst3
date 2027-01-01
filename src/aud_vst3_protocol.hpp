@@ -26,7 +26,7 @@ class SocketServer;
 
 // #############################################################################
 // The version of the shell protocol (audShellProtocolVersion).
-constexpr int kProtocolVersion = 6;
+constexpr int kProtocolVersion = 7;
 
 // #############################################################################
 // A message with its type.
@@ -64,8 +64,8 @@ std::optional<std::vector<std::string>> namesOf(const aud::Json& json);
 // #############################################################################
 // [UI thread] The welcome of an instance: the version, the parameters the DAW
 // sees with their values, the presets, the settings of the editor, the MIDI ports,
-// and the size and scale of its view, `place` (a message `place`), or without one
-// the size of the settings.
+// the audio inputs, and the size and scale of its view, `place` (a message `place`),
+// or without one the size of the settings.
 aud::Json welcomeOf(Plugin& plugin, const aud::Json* place);
 
 // #############################################################################
