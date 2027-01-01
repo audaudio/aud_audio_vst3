@@ -26,7 +26,7 @@ node scripts/trial.js --install               # and installs the bundle
 
 ## What an instrument offers
 
-- Event outputs: "MIDI Out" and "Port 1" to "Port 64", auxiliary buses that
+- Event outputs: "MIDI Out" and "Port 01" to "Port 64", auxiliary buses that
   are active from the start
 - Event inputs: "MIDI In", "Trial Remote A" (auxiliary) and "Trial Remote B"
   (main). Controllers, channel pressure and pitch bend of both remote inputs
@@ -39,7 +39,7 @@ node scripts/trial.js --install               # and installs the bundle
     output
   - "Infinite tail" — on by default; off, the instrument reports no tail
   - "Note every second at output" — one note a second at one output, for
-    the audio inputs; 1 is "MIDI Out", 2 is "Port 1"
+    the audio inputs; 1 is "MIDI Out", 2 is "Port 01"
   - "Rename inputs" — "In n" becomes "Sample In n"
 - Read-outs: "Level In n", the level of every audio input
 - The log: `AudPortTrial.log` in the home folder of the user. Every question
@@ -57,7 +57,7 @@ track with "Aud Port Trial"; delete the log before.
 | --- | --- | --- |
 | 1 | Does Cubase offer a second input of an instrument as the target of a track, "Trial Remote A" or "Trial Remote B"? | A MIDI track: is the instrument offered as its output, with which inputs? |
 | 2 | Do controllers and pitch bend of that track arrive? | Move the mod wheel and the pitch bend on that track; the log says "in remote bus" |
-| 3 | Do a controller and a pitch bend that leave at Port 2 and Port 40 arrive on a track? | "Controllers per beat" on; two MIDI tracks with Port 2 and Port 40 as input, record |
+| 3 | Do a controller and a pitch bend that leave at Port 02 and Port 40 arrive on a track? | "Controllers per beat" on; two MIDI tracks with Port 02 and Port 40 as input, record |
 | 4 | Does a track find its output again after a project is saved, closed and loaded, also under a new name? | "Rename outputs" on, save, close, open |
 | 5 | Does Cubase keep calling the instrument while it is silent, with the tail and without? | "Infinite tail" on and off; the log has a line a second while it is called |
 | 6 | Does all of the trial of 2026-12-27 hold on Windows? | Notes at many outputs, the names in the inputs of tracks |

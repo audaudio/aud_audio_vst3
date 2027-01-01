@@ -169,7 +169,7 @@ tresult PLUGIN_API Plugin::initialize(FUnknown* context) {
   // What the editor plays goes to the DAW, which records it on a MIDI track.
   addEventOutput(STR16("MIDI Out"), kMidiChannels);
   // The further outputs exist from the start, whatever the state: a DAW counts
-  // them once. The editor names them; until then they are "Port 12".
+  // them once. The editor names them; until then they are "Port 01".
   ports_ = std::make_unique<Ports>(settings_.midiPorts);
   editorMidi_.prepare(settings_.midiPorts);
   for (uint32_t port = 1; port <= settings_.midiPorts; ++port) {

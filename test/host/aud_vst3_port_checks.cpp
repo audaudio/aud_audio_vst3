@@ -376,8 +376,10 @@ bool checkPorts(const Instance& instance) {
   const std::vector<std::string> inputs = instance.names(kEvent, kInput);
   const bool counted = outputs.size() == kEventOutputs && inputs.size() == 2;
   expect("ports: 65 event outputs", outputs.size() == kEventOutputs, list(outputs));
-  expect("ports: the first two are MIDI Out and Port 1",
-         outputs.size() > 1 && outputs[0] == "MIDI Out" && outputs[1] == "Port 1");
+  expect("ports: MIDI Out, then Port 01 to Port 64",
+         counted && outputs[0] == "MIDI Out" && outputs[1] == "Port 01" &&
+             outputs[kOutputs] == "Port 64",
+         list(outputs));
   expect("ports: MIDI In and the second input", inputs.size() == 2 && inputs[0] == "MIDI In",
          list(inputs));
   return counted;

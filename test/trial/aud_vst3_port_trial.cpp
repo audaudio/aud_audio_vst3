@@ -9,7 +9,7 @@
 // no part of the shell and calls nothing of a platform; scripts/trial.js
 // builds it for macOS and Windows.
 //
-// - Buses: "MIDI Out" and 64 further outputs, "Port 1" to "Port 64";
+// - Buses: "MIDI Out" and 64 further outputs, "Port 01" to "Port 64";
 //   "MIDI In" and two more inputs, "Trial Remote A" as an auxiliary and
 //   "Trial Remote B" as a main bus, so that one look shows which kind a host
 //   offers. The variants with inputs add that many stereo side-chain inputs
@@ -504,7 +504,9 @@ class Trial : public SingleComponentEffect,
   }
 
   std::u16string portName(int32 port) const {
-    return utf16((renamed_ ? "Track " : "Port ") + std::to_string(port));
+    // Two digits, so that a host which sorts the names keeps the order.
+    return utf16((renamed_ ? "Track " : "Port ") + std::string(port < 10 ? "0" : "") +
+                 std::to_string(port));
   }
 
   std::u16string inputName(int32 k) const {
@@ -778,7 +780,7 @@ class Trial : public SingleComponentEffect,
       total += eventsOut_[bus];
     }
     text += ", out " + std::to_string(total) + " at " + std::to_string(busy) +
-            " outputs (MIDI Out " + std::to_string(eventsOut_[0]) + ", Port 1 " +
+            " outputs (MIDI Out " + std::to_string(eventsOut_[0]) + ", Port 01 " +
             std::to_string(eventsOut_[1]) + ", Port 64 " +
             std::to_string(eventsOut_[kPorts]) + "), refused " +
             std::to_string(refused_);
