@@ -6,6 +6,28 @@
 
 - Tell the core who plays a MIDI output
 
+## 1.3.0 - 2026-12-30
+
+### Changed
+
+- Keep the editor of an instance without a view
+- Bring a restored state to an editor that stays
+- Let a DAW that takes no events hold nothing up
+- Say what is not run on Windows yet
+- Resolve the current core
+
+## 1.2.2 - 2026-12-30
+
+### Changed
+
+- Update the dependencies
+
+## 1.2.1 - 2026-12-30
+
+### Changed
+
+- Use placeholder names in the docs
+
 ## 1.2.0 - 2026-12-30
 
 ### Added
@@ -89,7 +111,6 @@
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.4.0 - 2026-10-26
 
@@ -217,7 +238,6 @@
 
 - Test host: --reframe resizes the view without onSize, --occlude covers its window
 
-
 ## 0.1.0 - 2026-10-11
 
 ### Added
@@ -266,7 +286,6 @@
 - Guard --dest of vendor-vst3sdk.js, check the number options of the REAPER scripts and escape the JSON of the ReaScript
 
 - Document the Dart API, the scripts and the editor; translate the German README
-
 
 ## 0.0.2 - 2026-10-08
 

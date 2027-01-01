@@ -43,6 +43,8 @@ struct PortPlatform {
   std::function<bool(Steinberg::IPlugView* view)> attach;
   // Takes `view` out of its window again.
   std::function<void(Steinberg::IPlugView* view)> detach;
+  // How long an editor lives on without a view, in milliseconds.
+  int warmMs = 0;
 };
 
 // #############################################################################
