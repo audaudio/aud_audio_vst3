@@ -312,8 +312,9 @@ void checkTones(Instance& instance) {
 // #############################################################################
 // Blocks at the pace of a sound card on a thread of their own, with a synthesizer
 // behind each output whose audio goes into the input of the same number: a note that
-// leaves at the output k is a tone at the input k, kLoopFrames later. A tone begins with
-// its highest sample, so that its first frame can be told.
+// leaves at the output k is a tone at the input k, kLoopFrames later, and one at
+// "MIDI Out" is one at the input 1. A tone begins with its highest sample, so that its
+// first frame can be told.
 class LoopPlayer {
  public:
   explicit LoopPlayer(Instance& instance) : instance_(instance) {}
@@ -403,7 +404,7 @@ class LoopPlayer {
 
   // Takes what left the plugin and comes back at `frame`.
   void loop(const Event& e, int64_t frame) {
-    const int32 input = e.busIndex - 1;
+    const int32 input = std::max<int32>(0, e.busIndex - 1);
     if (e.type == Event::kNoteOnEvent) {
       tones_.push_back({input, e.noteOn.pitch, frame, INT64_MAX});
     } else if (e.type == Event::kNoteOffEvent) {

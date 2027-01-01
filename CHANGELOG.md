@@ -13,6 +13,7 @@ shell protocol
 - Take an audio input the DAW has not switched on as silence
 - Load projects that were saved with fewer inputs; an older version with fewer
 inputs plays its own graph for a project saved with more and keeps the saved one
+- The audio inputs were not run on Windows yet
 
 ## 1.5.0 - 2027-01-01
 

@@ -20,8 +20,9 @@
 //   inputs are on, and again after the DAW switched them, once or twice for sixteen
 //   switches in a row
 // - inputTakes: every note the editor plays at the output k comes back as a tone at the
-//   input k, where its two recorders take it. The files are read by
-//   test/host/read_takes.dart, which scripts/host.js starts behind the host
+//   input k, where its two recorders take it, and one at "MIDI Out" at the input 1. The
+//   files are read by test/host/read_takes.dart, which scripts/host.js starts behind the
+//   host
 //
 // runOlderEditorCheck: an editor of version 6 of the protocol hears none of it.
 //

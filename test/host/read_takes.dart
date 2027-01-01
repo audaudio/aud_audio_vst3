@@ -6,7 +6,8 @@
 
 // Reads the files test/host/input_editor.dart recorded: the tone of each output
 // of the plugin is in the file of the input with the same number, at its frame,
-// and in no other; the last one is in all files at the same frame.
+// and in no other. Another one is in all files at the same frame, and that of
+// "MIDI Out" in the file of the first input.
 //
 //   dart run test/host/read_takes.dart <folder>
 

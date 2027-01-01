@@ -6,8 +6,9 @@
 
 // What the take of test/host/input_editor.dart holds, which
 // test/host/read_takes.dart reads: one after the other a note at each output of
-// the plugin, then one at all of them at once. Each comes back as a tone at the
-// input of the same number.
+// the plugin, then one at all of them at once, and one at its "MIDI Out". Each
+// comes back as a tone at the input of the same number, the last one at the
+// first input.
 
 /// The audio inputs of the plugin, and its further MIDI outputs.
 const kInputs = 16;
@@ -36,4 +37,5 @@ String fileOf(int input) => 'input_${'$input'.padLeft(2, '0')}.flac';
 List<int> tonesOf(int input) => [
   input * kSlotFrames + kLoopFrames,
   (kInputs + 1) * kSlotFrames + kLoopFrames,
+  if (input == 1) (kInputs + 2) * kSlotFrames + kLoopFrames,
 ];

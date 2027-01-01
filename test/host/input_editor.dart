@@ -144,13 +144,16 @@ Future<void> _play(AudShellClient client, int instance, int version) async {
       AudOscMessage('/record', [start, kTakeFrames, 0]),
     );
   }
-  void note(int output, int pitch, int at) {
+  // At an output of the plugin, or at its "MIDI Out" without one.
+  void note(int? output, int pitch, int slot) {
+    final at = start + slot * kSlotFrames;
     for (final (status, offset) in [(0x90, 0), (0x80, kNoteFrames)]) {
       client.send(
         AudShellMidi(
           [status, pitch, 100],
           at: at + offset,
           port: output,
+          hostOnly: output == null,
           instance: instance,
         ),
       );
@@ -158,9 +161,10 @@ Future<void> _play(AudShellClient client, int instance, int version) async {
   }
 
   for (var output = 1; output <= kInputs; output++) {
-    note(output, 48 + output, start + output * kSlotFrames);
-    note(output, 72, start + (kInputs + 1) * kSlotFrames);
+    note(output, 48 + output, output);
+    note(output, 72, kInputs + 1);
   }
+  note(null, 60, kInputs + 2);
   // The first frame, the frames, 0 for a whole take and what was dropped.
   final reports = [
     for (final recorder in recorders)
