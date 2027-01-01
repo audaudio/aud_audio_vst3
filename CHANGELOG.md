@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 - 2027-01-01
+
+### Changed
+
+- Show the default port names with two digits
+
 ## 1.4.0 - 2027-01-01
 
 ### Changed
