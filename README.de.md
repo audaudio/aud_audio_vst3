@@ -157,6 +157,9 @@ Future<void> main() async {
   `AudShellPortNames` benennt die weiteren Ausgänge, `AudShellMidi.port` spielt
   einen, `AudShellRemoteMidi` bringt den zweiten Eingang, `AudShellMidiStatus`
   zählt, was verloren ging.
+- Spielen mehrere Quellen eines Editors einen dieser Ausgänge, nennt
+  `AudShellMidi.source` sie (`mergesSources` der Begrüßung): Ein Ton, den zwei von
+  ihnen spielen, ist dann auf der Spur eine Note.
 
 ## Grenzen
 

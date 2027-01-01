@@ -61,6 +61,7 @@ Future<void> _play(AudShellClient client, int instance) async {
   _report('welcome', {
     'version': welcome.version,
     'midiPorts': outputs,
+    'mergesSources': welcome.mergesSources,
     'hasRemoteInput': welcome.hasRemoteInput,
   });
 
@@ -128,6 +129,35 @@ Future<void> _play(AudShellClient client, int instance) async {
   }
   _report('notes', {'at': at});
 
+  await _waitFor(messages, 'merge');
+  // One tone from two sources at the outputs 7, 8 and 9, half a second ahead: 7
+  // drops a note on of a tone that sounds, 8 strikes it again, and at 9 the
+  // sources are not named. Sent in the reverse order of their times.
+  final start = await messages.firstWhere(
+    (message) => message is AudShellTransport,
+  ) as AudShellTransport;
+  final merge = start.samplePosition + 24000;
+  send(AudShellPortRetrigger(7, 0, instance: instance));
+  for (final port in [7, 8, 9]) {
+    for (final (bytes, frame, source) in [
+      ([0x82, 60, 5], 300, 63),
+      ([0x82, 60, 4], 200, 0),
+      ([0x92, 60, 90], 100, 63),
+      ([0x92, 60, 100], 0, 0),
+    ]) {
+      send(
+        AudShellMidi(
+          bytes,
+          at: merge + port + frame,
+          port: port,
+          source: port == 9 ? null : source,
+          instance: instance,
+        ),
+      );
+    }
+  }
+  _report('merges', {'at': merge});
+
   await _waitFor(messages, 'room');
   // 100 timed controllers at each output, none refused, two seconds ahead:
   // sending them takes time.
@@ -172,7 +202,7 @@ Future<void> _play(AudShellClient client, int instance) async {
 /// number at "MIDI In" of the instance, which the editor cannot hear, so the
 /// host sends a remote controller 3 with the step's number instead.
 Future<void> _waitFor(Stream<AudShellMessage> messages, String step) {
-  const steps = {'room': 1, 'overflow': 2, 'hold': 3};
+  const steps = {'room': 1, 'overflow': 2, 'hold': 3, 'merge': 4};
   final number = steps[step]!;
   return messages.firstWhere(
     (message) =>

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 - 2027-01-01
+
+### Changed
+
+- Tell the core who plays a MIDI output
+
 ## 1.3.0 - 2026-12-30
 
 ### Changed
