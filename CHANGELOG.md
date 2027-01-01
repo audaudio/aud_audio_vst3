@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Describe the named MIDI outputs in German
+
 ## 1.3.0 - 2026-12-30
 
 ### Changed
